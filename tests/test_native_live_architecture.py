@@ -10,6 +10,12 @@ from trading_bot.models import Stock
 EASTERN = ZoneInfo("America/New_York")
 
 
+def test_trading_bot_has_no_alpaca_runtime_client():
+    bot = TradingBot()
+
+    assert not hasattr(bot, "alpaca")
+
+
 def test_live_tracker_does_not_use_1min_tracker_or_stream(
     monkeypatch,
 ):

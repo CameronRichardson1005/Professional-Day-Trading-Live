@@ -1,27 +1,5 @@
-import pytest
-import trading_bot.bot as bot_module
-
-
-@pytest.fixture(autouse=True)
-def _use_alpaca_scanner_for_legacy_tests(
-        monkeypatch,
-):
-    """
-    Preserve these existing tests as Alpaca-fallback tests.
-
-    Webull-primary routing has dedicated tests elsewhere.
-    """
-    monkeypatch.setattr(
-        bot_module,
-        "MARKET_DATA_PROVIDER",
-        "alpaca",
-    )
-
-
 from datetime import datetime as RealDateTime
 from types import SimpleNamespace
-
-import trading_bot.bot as bot_module
 
 from trading_bot.bot import TradingBot
 from trading_bot.config import CANDIDATE_TICKERS
@@ -41,7 +19,7 @@ def test_bot_refreshes_symbols_from_scanner_results():
         current_symbols=["CORE"],
     )
 
-    class FakeAlpaca:
+    class FakeWebull:
         def __init__(self):
             self.requested_symbols = None
 
@@ -49,7 +27,6 @@ def test_bot_refreshes_symbols_from_scanner_results():
                 self,
                 symbols_csv,
                 date_str,
-                feed,
         ):
             self.requested_symbols = symbols_csv
 
@@ -64,7 +41,8 @@ def test_bot_refreshes_symbols_from_scanner_results():
                 ),
             ]
 
-    bot.alpaca = FakeAlpaca()
+    webull = FakeWebull()
+    bot.webull_strategy_market_data = webull
 
     selected = bot.refresh_symbols_for_date(
         "2026-07-27"
@@ -73,7 +51,7 @@ def test_bot_refreshes_symbols_from_scanner_results():
     assert selected == ["CORE", "SNAP"]
     assert list(bot.stocks) == ["CORE", "SNAP"]
     assert bot.symbols_csv == "CORE,SNAP"
-    assert bot.alpaca.requested_symbols == ",".join(
+    assert webull.requested_symbols == ",".join(
         CANDIDATE_TICKERS
     )
     assert [
@@ -102,15 +80,6 @@ def test_all_scanner_sources_failure_uses_current_symbols():
         current_symbols=["CORE"],
     )
 
-    class FailingAlpaca:
-        def get_scanner_statistics(
-                self,
-                **kwargs,
-        ):
-            raise RuntimeError(
-                "CONTROLLED ALPACA FAILURE"
-            )
-
     class FailingWebull:
         def get_scanner_statistics(
                 self,
@@ -120,10 +89,6 @@ def test_all_scanner_sources_failure_uses_current_symbols():
                 "CONTROLLED WEBULL FAILURE"
             )
 
-    bot.alpaca = FailingAlpaca()
-
-    # Prevent this unit test from ever contacting
-    # the real Webull API.
     bot.webull_strategy_market_data = (
         FailingWebull()
     )

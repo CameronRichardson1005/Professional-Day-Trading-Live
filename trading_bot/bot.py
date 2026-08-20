@@ -28,7 +28,6 @@ from .webull_approval_store import (
     WebullApprovalStore,
     WebullApprovalStoreError,
 )
-from .alpaca_client import AlpacaClient
 from .webull_strategy_market_data import (
     WebullStrategyMarketData,
 )
@@ -42,7 +41,6 @@ from .config import (
     CANDIDATE_TICKERS,
     MANIPULATION_STRATEGY_NAME,
     MARKET_DATA_FEED,
-    MARKET_DATA_PROVIDER,
     NEW_TRADING_SPREADSHEET_ID,
     QUICK_FLIP_MONITOR_CUTOFF,
     QUICK_FLIP_MONITOR_INTERVAL_SECONDS,
@@ -90,8 +88,6 @@ class TradingBot:
         }
 
         self.symbols_csv = ",".join(self.stocks.keys())
-
-        self.alpaca = AlpacaClient()
 
         # Lazily initialized read-only Webull market-data
         # adapter for live Manipulation and Quick Flip.
@@ -1015,12 +1011,9 @@ class TradingBot:
         """
         Refresh the production trading universe.
 
-        Webull is the default primary scanner source.
-        Alpaca remains a controlled fallback.
+        Webull is the production scanner source.
 
-        Scanner ranking rules are unchanged here. This method only
-        changes the market-data provider so provider migration can
-        be evaluated separately from formula changes.
+        Scanner ranking rules are unchanged here.
         """
         self.scanner_statistics = None
         self.symbol_reliability = None
@@ -1043,107 +1036,46 @@ class TradingBot:
             )
         )
 
-        source_order = (
-            ("WEBULL", "ALPACA")
-            if MARKET_DATA_PROVIDER
-            == "webull"
-            else ("ALPACA", "WEBULL")
-        )
-
         statistics = None
         reliability = None
         selected_source = None
 
-        for source in source_order:
+        market_data = self._get_webull_strategy_market_data()
+
+        try:
+            statistics = market_data.get_scanner_statistics(
+                symbols_csv=candidate_csv,
+                date_str=date_str,
+            )
+            if not statistics:
+                raise RuntimeError(
+                    "No scanner statistics were returned."
+                )
+        except Exception as error:
+            print(f"WEBULL scanner statistics failed: {error}")
+            statistics = None
+
+        if statistics is not None:
+            selected_source = "WEBULL"
+
             try:
-                if source == "WEBULL":
-                    market_data = (
-                        self
-                        ._get_webull_strategy_market_data()
-                    )
-
-                    statistics = (
-                        market_data
-                        .get_scanner_statistics(
-                            symbols_csv=(
-                                candidate_csv
-                            ),
-                            date_str=date_str,
-                        )
-                    )
-
-                else:
-                    statistics = (
-                        self.alpaca
-                        .get_scanner_statistics(
-                            symbols_csv=(
-                                candidate_csv
-                            ),
-                            date_str=date_str,
-                            feed=data_feed,
-                        )
-                    )
-
-                if not statistics:
-                    raise RuntimeError(
-                        "No scanner statistics "
-                        "were returned."
-                    )
-
+                reliability = market_data.get_opening_reliability(
+                    symbols_csv=reliability_csv,
+                    date_str=date_str,
+                )
             except Exception as error:
                 print(
-                    f"{source} scanner statistics "
-                    f"failed: {error}"
+                    "WEBULL reliability check failed. "
+                    "Continuing without reliability filtering. "
+                    f"Reason: {error}"
                 )
-
-                statistics = None
-                continue
-
-            selected_source = source
-            reliability = None
-
-            try:
-                if source == "WEBULL":
-                    reliability = (
-                        market_data
-                        .get_opening_reliability(
-                            symbols_csv=(
-                                reliability_csv
-                            ),
-                            date_str=date_str,
-                        )
-                    )
-
-                else:
-                    reliability = (
-                        self.alpaca
-                        .get_opening_reliability(
-                            symbols_csv=(
-                                reliability_csv
-                            ),
-                            date_str=date_str,
-                            feed=data_feed,
-                        )
-                    )
-
-            except Exception as reliability_error:
-                print(
-                    f"{source} reliability check "
-                    "failed. Continuing without "
-                    "reliability filtering. "
-                    f"Reason: {reliability_error}"
-                )
-
-            break
 
         if (
             statistics is None
             or selected_source is None
         ):
             print(
-                "Stock scanner failed from all "
-                "configured market-data sources. "
-                "Using existing tickers."
+                "WEBULL scanner failed. Using existing tickers."
             )
 
             selected_symbols = (
@@ -1155,10 +1087,7 @@ class TradingBot:
                 selected_source
             )
 
-            print(
-                "Primary market data:",
-                MARKET_DATA_PROVIDER.upper(),
-            )
+            print("Primary market data: WEBULL")
 
             print(
                 "Scanner market data:",
@@ -1183,19 +1112,10 @@ class TradingBot:
                 )
 
                 for record in reliability:
-                    if (
-                        selected_source
-                        == "WEBULL"
-                    ):
-                        reliability_description = (
-                            "WEBULL native 15Min "
-                            "opening availability"
-                        )
-                    else:
-                        reliability_description = (
-                            f"{data_feed.upper()} "
-                            "opening reliability"
-                        )
+                    reliability_description = (
+                        "WEBULL native 15Min "
+                        "opening availability"
+                    )
 
                     print(
                         f"{record.symbol}: "
@@ -2117,27 +2037,17 @@ class TradingBot:
 
         print()
         print(
-            "Testing primary market-data "
-            f"connection ({MARKET_DATA_PROVIDER.upper()})..."
+            "Testing primary market-data connection (WEBULL)..."
         )
 
         try:
-            if MARKET_DATA_PROVIDER == "webull":
-                recent_bars = (
-                    self
-                    ._get_webull_strategy_market_data()
-                    .test_connection(
-                        self.symbols_csv
-                    )
+            recent_bars = (
+                self
+                ._get_webull_strategy_market_data()
+                .test_connection(
+                    self.symbols_csv
                 )
-
-            else:
-                recent_bars = (
-                    self.alpaca
-                    .test_connection(
-                        self.symbols_csv
-                    )
-                )
+            )
 
             successful_symbols = [
                 symbol
@@ -2153,10 +2063,7 @@ class TradingBot:
                 if bar is None
             ]
 
-            print(
-                f"{MARKET_DATA_PROVIDER.upper()} "
-                "connection successful."
-            )
+            print("WEBULL connection successful.")
 
             print(
                 "Symbols returned:",
@@ -2174,10 +2081,7 @@ class TradingBot:
                 )
 
         except Exception as error:
-            print(
-                f"{MARKET_DATA_PROVIDER.upper()} "
-                "connection test failed."
-            )
+            print("WEBULL connection test failed.")
             print(
                 f"Error: {error}"
             )

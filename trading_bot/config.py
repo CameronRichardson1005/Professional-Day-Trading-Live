@@ -40,6 +40,8 @@ if ALPACA_DATA_FEED not in {"iex", "sip"}:
 
 MARKET_DATA_FEED = ALPACA_DATA_FEED
 
+WEBULL_DATA_SOURCE = "webull"
+
 # Primary market-data provider for production decisions.
 #
 # Webull is the default because production strategy market data
