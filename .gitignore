@@ -11,6 +11,9 @@ venv/
 # PyCharm
 .idea/
 
+# Local Git worktrees
+.worktrees/
+
 # macOS
 .DS_Store
 
