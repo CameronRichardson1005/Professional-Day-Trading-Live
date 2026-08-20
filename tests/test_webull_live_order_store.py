@@ -291,6 +291,26 @@ def test_reservation_is_durable_private_and_duplicate_blocking(tmp_path):
         WebullLiveOrderStore(path).reserve(intent(), now=NOW)
 
 
+def test_atomic_replace_has_no_fallible_post_replace_permission_step(
+    monkeypatch,
+    tmp_path,
+):
+    path = tmp_path / "live-orders.json"
+
+    def fail_chmod(*_args, **_kwargs):
+        raise OSError("post-replace chmod must not run")
+
+    monkeypatch.setattr(
+        "trading_bot.webull_live_order_store.os.chmod",
+        fail_chmod,
+    )
+
+    reserved = WebullLiveOrderStore(path).reserve(intent(), now=NOW)
+
+    assert reserved.state == "RESERVED"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_corrupt_store_is_not_overwritten(tmp_path):
     path = tmp_path / "live-orders.json"
     path.write_text("not-json", encoding="utf-8")
@@ -302,6 +322,20 @@ def test_corrupt_store_is_not_overwritten(tmp_path):
         WebullLiveOrderStore(path).reserve(intent(), now=NOW)
 
     assert path.read_text(encoding="utf-8") == "not-json"
+
+
+def test_invalid_utf8_store_is_not_overwritten(tmp_path):
+    path = tmp_path / "live-orders.json"
+    path.write_bytes(b'{"version": 1, "records": [\xff]}')
+    original = path.read_bytes()
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).reserve(intent(), now=NOW)
+
+    assert path.read_bytes() == original
 
 
 def test_reserved_record_can_only_mark_submission_unknown(tmp_path):
@@ -380,6 +414,59 @@ def test_duplicate_idempotency_keys_fail_closed(tmp_path):
         match="LIVE_ORDER_STORE_UNAVAILABLE",
     ):
         WebullLiveOrderStore(path).load()
+
+
+def test_normalized_duplicate_client_ids_block_mutation_without_overwrite(
+    tmp_path,
+):
+    path = tmp_path / "live-orders.json"
+    duplicate = _raw_record(
+        client_order_id=" ctd0513ef8a5718647898bebc8c6c57e",
+        idempotency_key=(
+            "0513ef8a5718647898bebc8c6c57e7f1"
+            "bf3a7dbae83929144edf03a52622456f "
+        ),
+    )
+    _write_document(path, [_raw_record(), duplicate])
+    original = path.read_bytes()
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).reserve(
+            intent(symbol="SOFI"),
+            now=NOW,
+        )
+
+    assert path.read_bytes() == original
+
+
+def test_normalized_duplicate_idempotency_keys_block_without_overwrite(
+    tmp_path,
+):
+    path = tmp_path / "live-orders.json"
+    duplicate = _raw_record(
+        client_order_id="ctd0513ef8a5718647898bebc8c6c57e ",
+        idempotency_key=(
+            " 0513ef8a5718647898bebc8c6c57e7f1"
+            "bf3a7dbae83929144edf03a52622456f"
+        ),
+    )
+    _write_document(path, [_raw_record(), duplicate])
+    original = path.read_bytes()
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).record_failure(
+            "ctd0513ef8a5718647898bebc8c6c57e",
+            reason="BROKER_TIMEOUT",
+            checked_at=NOW + timedelta(seconds=1),
+        )
+
+    assert path.read_bytes() == original
 
 
 def test_incomplete_record_fails_closed(tmp_path):

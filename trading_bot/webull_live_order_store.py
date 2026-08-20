@@ -570,40 +570,31 @@ class WebullLiveOrderStore:
                     "LIVE_ORDER_STORE_UNAVAILABLE"
                 )
 
-            raw_client_ids: set[str] = set()
-            raw_idempotency_keys: set[str] = set()
-            for raw_record in payload["records"]:
-                if (
-                    not isinstance(raw_record, dict)
-                    or set(raw_record) != _RECORD_FIELDS
-                ):
-                    raise WebullLiveOrderStoreError(
-                        "LIVE_ORDER_STORE_UNAVAILABLE"
-                    )
-                client_order_id = raw_record["client_order_id"]
-                idempotency_key = raw_record["idempotency_key"]
-                if (
-                    not isinstance(client_order_id, str)
-                    or client_order_id in raw_client_ids
-                    or not isinstance(idempotency_key, str)
-                    or idempotency_key in raw_idempotency_keys
-                ):
-                    raise WebullLiveOrderStoreError(
-                        "LIVE_ORDER_STORE_UNAVAILABLE"
-                    )
-                raw_client_ids.add(client_order_id)
-                raw_idempotency_keys.add(idempotency_key)
-
             records: dict[str, WebullLiveOrderRecord] = {}
+            idempotency_keys: set[str] = set()
             for raw_record in payload["records"]:
                 record = self._parse_record(raw_record)
+                if (
+                    record.client_order_id in records
+                    or record.idempotency_key in idempotency_keys
+                ):
+                    raise WebullLiveOrderStoreError(
+                        "LIVE_ORDER_STORE_UNAVAILABLE"
+                    )
                 records[record.client_order_id] = record
+                idempotency_keys.add(record.idempotency_key)
             return records
         except WebullLiveOrderStoreError as error:
             raise WebullLiveOrderStoreError(
                 "LIVE_ORDER_STORE_UNAVAILABLE"
             ) from error
-        except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
+        except (
+            OSError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            KeyError,
+            TypeError,
+        ) as error:
             raise WebullLiveOrderStoreError(
                 "LIVE_ORDER_STORE_UNAVAILABLE"
             ) from error
@@ -657,7 +648,6 @@ class WebullLiveOrderStore:
                 temp_file.flush()
                 os.fsync(temp_file.fileno())
             os.replace(self.temp_path, self.path)
-            os.chmod(self.path, 0o600)
         except WebullLiveOrderStoreError:
             raise
         except (OSError, TypeError, ValueError) as error:
