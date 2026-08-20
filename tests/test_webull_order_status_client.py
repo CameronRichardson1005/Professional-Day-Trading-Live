@@ -137,19 +137,24 @@ def test_reads_single_order_detail_with_selected_account():
 
 
 @pytest.mark.parametrize(
-    ("broker_status", "local_state"),
+    ("broker_status", "local_state", "filled_quantity"),
     [
-        ("PENDING", "SUBMITTED"),
-        ("SUBMITTED", "SUBMITTED"),
-        ("PARTIAL_FILLED", "PARTIAL_FILLED"),
-        ("FILLED", "FILLED"),
-        ("CANCELLED", "CANCELLED"),
-        ("FAILED", "FAILED"),
+        ("PENDING", "SUBMITTED", "4"),
+        ("SUBMITTED", "SUBMITTED", "4"),
+        ("PARTIAL_FILLED", "PARTIAL_FILLED", "4"),
+        ("FILLED", "FILLED", "10"),
+        ("CANCELLED", "CANCELLED", "4"),
+        ("FAILED", "FAILED", "4"),
     ],
 )
-def test_maps_documented_statuses(broker_status, local_state):
+def test_maps_documented_statuses(
+    broker_status,
+    local_state,
+    filled_quantity,
+):
     payload = deepcopy(ORDER_DETAIL)
     payload["orders"][0]["status"] = broker_status
+    payload["orders"][0]["filled_quantity"] = filled_quantity
 
     result = parse_order_detail(
         payload,
@@ -433,6 +438,21 @@ def test_rejects_filled_quantity_above_total():
     )
 
 
+@pytest.mark.parametrize("filled_quantity", ["0", "4"])
+def test_filled_status_requires_complete_quantity(filled_quantity):
+    payload = deepcopy(ORDER_DETAIL)
+    payload["orders"][0]["status"] = "FILLED"
+    payload["orders"][0]["filled_quantity"] = filled_quantity
+
+    assert_error(
+        lambda: parse_order_detail(
+            payload,
+            expected_client_order_id=CLIENT_ORDER_ID,
+        ),
+        "ORDER_DETAIL_FILLED_QUANTITY_MISMATCH",
+    )
+
+
 def test_malformed_filled_price_uses_sanitized_error():
     payload = deepcopy(ORDER_DETAIL)
     payload["orders"][0]["filled_price"] = [
@@ -468,6 +488,33 @@ def test_requires_fill_price_only_when_quantity_is_filled():
         ),
         "ORDER_DETAIL_FILLED_PRICE_INVALID",
     )
+
+
+def test_rejects_positive_fill_price_when_quantity_is_zero():
+    payload = deepcopy(ORDER_DETAIL)
+    payload["orders"][0]["filled_quantity"] = "0"
+    payload["orders"][0]["filled_price"] = "4.24"
+
+    assert_error(
+        lambda: parse_order_detail(
+            payload,
+            expected_client_order_id=CLIENT_ORDER_ID,
+        ),
+        "ORDER_DETAIL_FILLED_PRICE_CONTRADICTS_QUANTITY",
+    )
+
+
+def test_normalizes_zero_fill_price_to_none_when_unfilled():
+    payload = deepcopy(ORDER_DETAIL)
+    payload["orders"][0]["filled_quantity"] = "0"
+    payload["orders"][0]["filled_price"] = "0"
+
+    result = parse_order_detail(
+        payload,
+        expected_client_order_id=CLIENT_ORDER_ID,
+    )
+
+    assert result.filled_price is None
 
 
 @pytest.mark.parametrize(

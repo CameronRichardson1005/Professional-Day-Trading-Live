@@ -178,6 +178,13 @@ def parse_order_detail(
         raise WebullOrderStatusError(
             "ORDER_DETAIL_FILLED_QUANTITY_EXCEEDS_TOTAL"
         )
+    if (
+        broker_status == "FILLED"
+        and filled_quantity != total_quantity
+    ):
+        raise WebullOrderStatusError(
+            "ORDER_DETAIL_FILLED_QUANTITY_MISMATCH"
+        )
 
     if "limit_price" not in order:
         raise WebullOrderStatusError(
@@ -205,7 +212,11 @@ def parse_order_detail(
             raise WebullOrderStatusError(
                 "ORDER_DETAIL_FILLED_PRICE_INVALID"
             )
-        if filled_quantity == 0 and filled_price == 0:
+        if filled_quantity == 0:
+            if filled_price > 0:
+                raise WebullOrderStatusError(
+                    "ORDER_DETAIL_FILLED_PRICE_CONTRADICTS_QUANTITY"
+                )
             filled_price = None
 
     return WebullBrokerOrderStatus(
