@@ -68,6 +68,13 @@ def test_live_production_stops_after_manipulation_without_quick_flip_routing(
         )
     )
 
+    def unexpected_reconciliation(*args, **kwargs):
+        raise AssertionError(
+            "Live tracking must not reconcile Webull orders."
+        )
+
+    bot.reconcile_webull_orders = unexpected_reconciliation
+
     bot._run_risk_adjusted_live_shadow_safely = (
         lambda **kwargs: events.append(
             "risk-shadow"

@@ -20,6 +20,7 @@ AVAILABLE_MODES = (
     "webull-approval-request",
     "webull-approval-confirm",
     "webull-paper-submit",
+    "webull-order-reconcile",
     "webull-pnl",
     "production",
 )
@@ -82,6 +83,13 @@ def main() -> int:
             print(
                 "NYSE is closed on "
                 f"{check_date.isoformat()}."
+            )
+            return 2
+
+        if mode == "webull-order-reconcile" and len(sys.argv) not in {2, 3}:
+            print(
+                "Usage: python main.py "
+                "webull-order-reconcile [CLIENT_ORDER_ID]"
             )
             return 2
 
@@ -337,6 +345,42 @@ def main() -> int:
             print(
                 "NO WEBULL BROKER ORDER "
                 "WAS SUBMITTED"
+            )
+
+        # -----------------------------------------
+        # Read-only tracked Webull order reconciliation
+        # -----------------------------------------
+        elif mode == "webull-order-reconcile":
+            client_order_id = (
+                sys.argv[2]
+                if len(sys.argv) == 3
+                else None
+            )
+
+            try:
+                results = bot.reconcile_webull_orders(
+                    client_order_id
+                )
+            except Exception:
+                print("Webull order reconciliation failed.")
+                return 1
+
+            for result in results:
+                print(
+                    f"{result.client_order_id} "
+                    f"{result.symbol} "
+                    f"{result.previous_state} -> "
+                    f"{result.current_state} "
+                    f"{result.outcome}"
+                )
+
+            return (
+                0
+                if all(
+                    result.outcome == "RECONCILED"
+                    for result in results
+                )
+                else 1
             )
 
         # -----------------------------------------

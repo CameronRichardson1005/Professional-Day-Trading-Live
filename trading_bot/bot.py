@@ -31,6 +31,14 @@ from .webull_approval_store import (
 from .webull_strategy_market_data import (
     WebullStrategyMarketData,
 )
+from .webull_live_order_store import WebullLiveOrderStore
+from .webull_order_reconciler import (
+    WebullOrderReconciler,
+    WebullOrderReconciliationResult,
+)
+from .webull_order_status_client import (
+    WebullOrderStatusClient,
+)
 from .quick_flip_monitor import (
     QuickFlipMonitor,
     reconcile_minute_bars,
@@ -4643,6 +4651,23 @@ class TradingBot:
         )
 
         return invest_symbols
+
+    def reconcile_webull_orders(
+            self,
+            client_order_id: str | None = None,
+    ) -> list[WebullOrderReconciliationResult]:
+        """Reconcile tracked orders through read-only Webull detail."""
+        store = WebullLiveOrderStore()
+        if client_order_id is None and not store.reconcilable():
+            return []
+
+        reconciler = WebullOrderReconciler(
+            store=store,
+            status_client=WebullOrderStatusClient(),
+        )
+        if client_order_id is None:
+            return reconciler.reconcile_all()
+        return [reconciler.reconcile_one(client_order_id)]
 
     def request_webull_approval(
             self,

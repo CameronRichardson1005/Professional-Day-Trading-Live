@@ -11,6 +11,13 @@ EASTERN = ZoneInfo("America/New_York")
 def make_bot(events):
     bot = object.__new__(TradingBot)
 
+    def unexpected_reconciliation(*args, **kwargs):
+        raise AssertionError(
+            "Production must not reconcile Webull orders."
+        )
+
+    bot.reconcile_webull_orders = unexpected_reconciliation
+
     bot.run_live_tracker = lambda: events.append(
         "tracker"
     )
