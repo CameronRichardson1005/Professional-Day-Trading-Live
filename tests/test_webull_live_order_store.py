@@ -1,9 +1,15 @@
-from datetime import UTC, date, datetime
+import json
+import multiprocessing
+import stat
+from copy import deepcopy
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from trading_bot.webull_live_order_store import (
     WebullLiveOrderRecord,
+    WebullLiveOrderStore,
     WebullLiveOrderStoreError,
     WebullOrderIntent,
     build_order_identity,
@@ -12,6 +18,53 @@ from trading_bot.webull_live_order_store import (
 
 
 NOW = datetime(2026, 8, 20, 14, 0, tzinfo=UTC)
+
+
+def _raw_record(**overrides):
+    values = {
+        "idempotency_key": (
+            "0513ef8a5718647898bebc8c6c57e7f1"
+            "bf3a7dbae83929144edf03a52622456f"
+        ),
+        "client_order_id": "ctd0513ef8a5718647898bebc8c6c57e",
+        "strategy_name": "MANIPULATION_OPENING_15M",
+        "trading_date": "2026-08-20",
+        "symbol": "OPEN",
+        "side": "BUY",
+        "quantity": 10,
+        "limit_price": 4.25,
+        "proposed_exposure": 42.5,
+        "state": "RESERVED",
+        "created_at": "2026-08-20T14:00:00Z",
+        "updated_at": "2026-08-20T14:00:00Z",
+        "broker_order_id": None,
+        "filled_quantity": 0.0,
+        "filled_price": None,
+        "last_reconciled_at": None,
+        "failure_reason": None,
+    }
+    values.update(overrides)
+    return values
+
+
+def _write_document(path, records, *, version=1):
+    path.write_text(
+        json.dumps({"version": version, "records": records}),
+        encoding="utf-8",
+    )
+
+
+def _reserve_in_process(path, start, results):
+    start.wait()
+    try:
+        reserved = WebullLiveOrderStore(Path(path)).reserve(
+            intent(),
+            now=NOW,
+        )
+    except WebullLiveOrderStoreError as error:
+        results.put(str(error))
+    else:
+        results.put(reserved.state)
 
 
 def intent(**overrides):
@@ -217,3 +270,373 @@ def test_record_normalizes_identifiers_and_utc_timestamps():
     assert normalized.state == "PARTIAL_FILLED"
     assert normalized.broker_order_id == "BROKER-1"
     assert normalized.failure_reason == "BROKER_TIMEOUT"
+
+
+def test_reservation_is_durable_private_and_duplicate_blocking(tmp_path):
+    path = tmp_path / "live-orders.json"
+    store = WebullLiveOrderStore(path)
+    reserved = store.reserve(intent(), now=NOW)
+
+    assert store.get(reserved.client_order_id) == reserved
+    assert WebullLiveOrderStore(path).load() == {
+        reserved.client_order_id: reserved
+    }
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(store.lock_path.stat().st_mode) == 0o600
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="DUPLICATE_ORDER_INTENT",
+    ):
+        WebullLiveOrderStore(path).reserve(intent(), now=NOW)
+
+
+def test_corrupt_store_is_not_overwritten(tmp_path):
+    path = tmp_path / "live-orders.json"
+    path.write_text("not-json", encoding="utf-8")
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).reserve(intent(), now=NOW)
+
+    assert path.read_text(encoding="utf-8") == "not-json"
+
+
+def test_reserved_record_can_only_mark_submission_unknown(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+
+    assert unknown.state == "SUBMISSION_UNKNOWN"
+    assert unknown.updated_at > reserved.updated_at
+
+
+def test_concurrent_reservations_have_exactly_one_winner(tmp_path):
+    context = multiprocessing.get_context("spawn")
+    start = context.Event()
+    results = context.Queue()
+    path = tmp_path / "live-orders.json"
+    processes = [
+        context.Process(
+            target=_reserve_in_process,
+            args=(str(path), start, results),
+        )
+        for _ in range(2)
+    ]
+
+    try:
+        for process in processes:
+            process.start()
+        start.set()
+        outcomes = sorted(results.get(timeout=10) for _ in processes)
+        for process in processes:
+            process.join(timeout=10)
+        assert outcomes == ["DUPLICATE_ORDER_INTENT", "RESERVED"]
+        assert [process.exitcode for process in processes] == [0, 0]
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+
+
+def test_unsupported_document_version_fails_closed(tmp_path):
+    path = tmp_path / "live-orders.json"
+    _write_document(path, [_raw_record()], version=2)
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).load()
+
+
+def test_duplicate_client_order_ids_fail_closed(tmp_path):
+    path = tmp_path / "live-orders.json"
+    raw = _raw_record()
+    _write_document(path, [raw, deepcopy(raw)])
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).load()
+
+
+def test_duplicate_idempotency_keys_fail_closed(tmp_path):
+    path = tmp_path / "live-orders.json"
+    second = _raw_record(
+        client_order_id="ctd22222222222222222222222222222"
+    )
+    _write_document(path, [_raw_record(), second])
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).load()
+
+
+def test_incomplete_record_fails_closed(tmp_path):
+    path = tmp_path / "live-orders.json"
+    raw = _raw_record()
+    del raw["state"]
+    _write_document(path, [raw])
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).load()
+
+
+def test_changed_immutable_identity_field_fails_closed(tmp_path):
+    path = tmp_path / "live-orders.json"
+    _write_document(path, [_raw_record(symbol="RIVN")])
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="LIVE_ORDER_STORE_UNAVAILABLE",
+    ):
+        WebullLiveOrderStore(path).load()
+
+
+def test_reserved_record_rejects_direct_broker_reconciliation(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="ORDER_STATE_TRANSITION_INVALID",
+    ):
+        store.record_reconciliation(
+            reserved.client_order_id,
+            state="SUBMITTED",
+            broker_order_id="broker-1",
+            filled_quantity=0.0,
+            filled_price=None,
+            checked_at=NOW + timedelta(seconds=1),
+        )
+
+
+def test_reconciliation_rejects_state_rollback(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+    submitted = store.record_reconciliation(
+        unknown.client_order_id,
+        state="SUBMITTED",
+        broker_order_id="broker-1",
+        filled_quantity=0.0,
+        filled_price=None,
+        checked_at=NOW + timedelta(seconds=2),
+    )
+    partial = store.record_reconciliation(
+        submitted.client_order_id,
+        state="PARTIAL_FILLED",
+        broker_order_id="broker-1",
+        filled_quantity=4.0,
+        filled_price=4.24,
+        checked_at=NOW + timedelta(seconds=3),
+    )
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="ORDER_STATE_TRANSITION_INVALID",
+    ):
+        store.record_reconciliation(
+            partial.client_order_id,
+            state="SUBMITTED",
+            broker_order_id="broker-1",
+            filled_quantity=4.0,
+            filled_price=4.24,
+            checked_at=NOW + timedelta(seconds=4),
+        )
+
+    assert store.get(partial.client_order_id) == partial
+
+
+def test_reconciliation_rejects_decreasing_fills(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+    partial = store.record_reconciliation(
+        unknown.client_order_id,
+        state="PARTIAL_FILLED",
+        broker_order_id="broker-1",
+        filled_quantity=4.0,
+        filled_price=4.24,
+        checked_at=NOW + timedelta(seconds=2),
+    )
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="ORDER_FILL_QUANTITY_DECREASED",
+    ):
+        store.record_reconciliation(
+            partial.client_order_id,
+            state="PARTIAL_FILLED",
+            broker_order_id="broker-1",
+            filled_quantity=3.0,
+            filled_price=4.24,
+            checked_at=NOW + timedelta(seconds=3),
+        )
+
+    assert store.get(partial.client_order_id) == partial
+
+
+def test_reconciliation_rejects_changed_broker_order_identity(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+    submitted = store.record_reconciliation(
+        unknown.client_order_id,
+        state="SUBMITTED",
+        broker_order_id="broker-1",
+        filled_quantity=0.0,
+        filled_price=None,
+        checked_at=NOW + timedelta(seconds=2),
+    )
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="ORDER_BROKER_ID_MISMATCH",
+    ):
+        store.record_reconciliation(
+            submitted.client_order_id,
+            state="SUBMITTED",
+            broker_order_id="broker-2",
+            filled_quantity=0.0,
+            filled_price=None,
+            checked_at=NOW + timedelta(seconds=3),
+        )
+
+
+def test_terminal_state_can_repeat_but_cannot_change(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+    cancelled = store.record_reconciliation(
+        unknown.client_order_id,
+        state="CANCELLED",
+        broker_order_id="broker-1",
+        filled_quantity=0.0,
+        filled_price=None,
+        checked_at=NOW + timedelta(seconds=2),
+    )
+    repeated = store.record_reconciliation(
+        cancelled.client_order_id,
+        state="CANCELLED",
+        broker_order_id="broker-1",
+        filled_quantity=0.0,
+        filled_price=None,
+        checked_at=NOW + timedelta(seconds=3),
+    )
+
+    assert repeated.state == "CANCELLED"
+    assert repeated.last_reconciled_at == NOW + timedelta(seconds=3)
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="ORDER_STATE_TRANSITION_INVALID",
+    ):
+        store.record_reconciliation(
+            repeated.client_order_id,
+            state="FAILED",
+            broker_order_id="broker-1",
+            filled_quantity=0.0,
+            filled_price=None,
+            checked_at=NOW + timedelta(seconds=4),
+        )
+
+    assert store.get(repeated.client_order_id) == repeated
+
+
+def test_record_failure_changes_only_failure_metadata(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+    failed_check = NOW + timedelta(seconds=2)
+
+    updated = store.record_failure(
+        unknown.client_order_id,
+        reason=" broker_timeout ",
+        checked_at=failed_check,
+    )
+
+    assert updated == WebullLiveOrderRecord(
+        **{
+            **unknown.__dict__,
+            "updated_at": failed_check,
+            "last_reconciled_at": failed_check,
+            "failure_reason": "BROKER_TIMEOUT",
+        }
+    )
+
+
+def test_reconcilable_is_filtered_and_deterministically_sorted(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    later = store.reserve(
+        intent(symbol="SOFI"),
+        now=NOW + timedelta(seconds=2),
+    )
+    tie_b = store.reserve(
+        intent(symbol="RIVN"),
+        now=NOW,
+    )
+    tie_a = store.reserve(
+        intent(symbol="BBAI"),
+        now=NOW,
+    )
+    store.reserve(
+        intent(symbol="PLTR"),
+        now=NOW + timedelta(seconds=3),
+    )
+
+    for reserved in (later, tie_b, tie_a):
+        store.mark_submission_unknown(
+            reserved.client_order_id,
+            now=NOW + timedelta(seconds=4),
+        )
+
+    expected = sorted(
+        (tie_a, tie_b),
+        key=lambda item: item.client_order_id,
+    ) + [later]
+    assert [item.client_order_id for item in store.reconcilable()] == [
+        item.client_order_id for item in expected
+    ]
+
+
+def test_none_path_uses_configured_live_order_store(monkeypatch, tmp_path):
+    configured = tmp_path / "configured-live-orders.json"
+    monkeypatch.setattr(
+        "trading_bot.config.WEBULL_LIVE_ORDER_STORE_FILE",
+        configured,
+    )
+
+    store = WebullLiveOrderStore()
+    store.reserve(intent(), now=NOW)
+
+    assert store.path == configured
+    assert configured.exists()

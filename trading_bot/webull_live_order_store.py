@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
-from dataclasses import dataclass, replace
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
+from fcntl import LOCK_EX, LOCK_SH, LOCK_UN, flock
 from math import isfinite
+from pathlib import Path
+from typing import Any, Iterator
+
+from . import config
 
 
 class WebullLiveOrderStoreError(RuntimeError):
@@ -58,6 +66,39 @@ _LIVE_ORDER_STATES = frozenset(
         "FILLED",
         "CANCELLED",
         "FAILED",
+    }
+)
+_BROKER_ORDER_STATES = frozenset(
+    {
+        "SUBMITTED",
+        "PARTIAL_FILLED",
+        "FILLED",
+        "CANCELLED",
+        "FAILED",
+    }
+)
+_TERMINAL_ORDER_STATES = frozenset(
+    {"FILLED", "CANCELLED", "FAILED"}
+)
+_RECORD_FIELDS = frozenset(
+    {
+        "idempotency_key",
+        "client_order_id",
+        "strategy_name",
+        "trading_date",
+        "symbol",
+        "side",
+        "quantity",
+        "limit_price",
+        "proposed_exposure",
+        "state",
+        "created_at",
+        "updated_at",
+        "broker_order_id",
+        "filled_quantity",
+        "filled_price",
+        "last_reconciled_at",
+        "failure_reason",
     }
 )
 
@@ -365,3 +406,501 @@ def validate_live_order_record(
         last_reconciled_at=last_reconciled_at,
         failure_reason=failure_reason,
     )
+
+
+class WebullLiveOrderStore:
+    def __init__(self, path: Path | str | None = None) -> None:
+        configured_path = (
+            config.WEBULL_LIVE_ORDER_STORE_FILE
+            if path is None
+            else path
+        )
+        self.path = Path(configured_path)
+        self.lock_path = self.path.with_suffix(
+            self.path.suffix + ".lock"
+        )
+        self.temp_path = self.path.with_suffix(
+            self.path.suffix + ".tmp"
+        )
+
+    @staticmethod
+    def _format_datetime(value: datetime | None) -> str | None:
+        if value is None:
+            return None
+        normalized = _normalized_utc_datetime(
+            value,
+            "timestamp",
+            required=True,
+        )
+        return normalized.isoformat().replace("+00:00", "Z")
+
+    @staticmethod
+    def _parse_datetime(
+        value: Any,
+        field_name: str,
+        *,
+        required: bool,
+    ) -> datetime | None:
+        if value is None and not required:
+            return None
+        if not isinstance(value, str) or not value:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            )
+        try:
+            parsed = datetime.fromisoformat(
+                value.replace("Z", "+00:00")
+            )
+        except ValueError as error:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            ) from error
+        return _normalized_utc_datetime(
+            parsed,
+            field_name,
+            required=required,
+        )
+
+    @classmethod
+    def _serialize_record(
+        cls,
+        record: WebullLiveOrderRecord,
+    ) -> dict[str, Any]:
+        payload = asdict(validate_live_order_record(record))
+        payload["trading_date"] = record.trading_date.isoformat()
+        payload["created_at"] = cls._format_datetime(record.created_at)
+        payload["updated_at"] = cls._format_datetime(record.updated_at)
+        payload["last_reconciled_at"] = cls._format_datetime(
+            record.last_reconciled_at
+        )
+        return payload
+
+    @classmethod
+    def _parse_record(cls, payload: Any) -> WebullLiveOrderRecord:
+        if not isinstance(payload, dict) or set(payload) != _RECORD_FIELDS:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            )
+        trading_date = payload["trading_date"]
+        if not isinstance(trading_date, str):
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            )
+        try:
+            parsed_date = date.fromisoformat(trading_date)
+        except ValueError as error:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            ) from error
+        if parsed_date.isoformat() != trading_date:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            )
+        return validate_live_order_record(
+            WebullLiveOrderRecord(
+                idempotency_key=payload["idempotency_key"],
+                client_order_id=payload["client_order_id"],
+                strategy_name=payload["strategy_name"],
+                trading_date=parsed_date,
+                symbol=payload["symbol"],
+                side=payload["side"],
+                quantity=payload["quantity"],
+                limit_price=payload["limit_price"],
+                proposed_exposure=payload["proposed_exposure"],
+                state=payload["state"],
+                created_at=cls._parse_datetime(
+                    payload["created_at"],
+                    "created_at",
+                    required=True,
+                ),
+                updated_at=cls._parse_datetime(
+                    payload["updated_at"],
+                    "updated_at",
+                    required=True,
+                ),
+                broker_order_id=payload["broker_order_id"],
+                filled_quantity=payload["filled_quantity"],
+                filled_price=payload["filled_price"],
+                last_reconciled_at=cls._parse_datetime(
+                    payload["last_reconciled_at"],
+                    "last_reconciled_at",
+                    required=False,
+                ),
+                failure_reason=payload["failure_reason"],
+            )
+        )
+
+    @contextmanager
+    def _locked(self, *, exclusive: bool) -> Iterator[None]:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(
+                self.lock_path,
+                os.O_RDWR | os.O_CREAT,
+                0o600,
+            )
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "a+b") as lock_file:
+                flock(lock_file.fileno(), LOCK_EX if exclusive else LOCK_SH)
+                try:
+                    yield
+                finally:
+                    flock(lock_file.fileno(), LOCK_UN)
+        except WebullLiveOrderStoreError:
+            raise
+        except OSError as error:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            ) from error
+
+    def _load_unlocked(self) -> dict[str, WebullLiveOrderRecord]:
+        if not self.path.exists():
+            return {}
+        try:
+            with self.path.open("r", encoding="utf-8") as store_file:
+                payload = json.load(store_file)
+            if (
+                not isinstance(payload, dict)
+                or set(payload) != {"version", "records"}
+                or isinstance(payload["version"], bool)
+                or payload["version"] != 1
+                or not isinstance(payload["records"], list)
+            ):
+                raise WebullLiveOrderStoreError(
+                    "LIVE_ORDER_STORE_UNAVAILABLE"
+                )
+
+            raw_client_ids: set[str] = set()
+            raw_idempotency_keys: set[str] = set()
+            for raw_record in payload["records"]:
+                if (
+                    not isinstance(raw_record, dict)
+                    or set(raw_record) != _RECORD_FIELDS
+                ):
+                    raise WebullLiveOrderStoreError(
+                        "LIVE_ORDER_STORE_UNAVAILABLE"
+                    )
+                client_order_id = raw_record["client_order_id"]
+                idempotency_key = raw_record["idempotency_key"]
+                if (
+                    not isinstance(client_order_id, str)
+                    or client_order_id in raw_client_ids
+                    or not isinstance(idempotency_key, str)
+                    or idempotency_key in raw_idempotency_keys
+                ):
+                    raise WebullLiveOrderStoreError(
+                        "LIVE_ORDER_STORE_UNAVAILABLE"
+                    )
+                raw_client_ids.add(client_order_id)
+                raw_idempotency_keys.add(idempotency_key)
+
+            records: dict[str, WebullLiveOrderRecord] = {}
+            for raw_record in payload["records"]:
+                record = self._parse_record(raw_record)
+                records[record.client_order_id] = record
+            return records
+        except WebullLiveOrderStoreError as error:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            ) from error
+        except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            ) from error
+
+    def _save_unlocked(
+        self,
+        records: dict[str, WebullLiveOrderRecord],
+    ) -> None:
+        try:
+            validated: list[WebullLiveOrderRecord] = []
+            idempotency_keys: set[str] = set()
+            for client_order_id, raw_record in records.items():
+                record = validate_live_order_record(raw_record)
+                if (
+                    client_order_id != record.client_order_id
+                    or record.idempotency_key in idempotency_keys
+                ):
+                    raise WebullLiveOrderStoreError(
+                        "LIVE_ORDER_STORE_UNAVAILABLE"
+                    )
+                idempotency_keys.add(record.idempotency_key)
+                validated.append(record)
+
+            payload = {
+                "version": 1,
+                "records": [
+                    self._serialize_record(record)
+                    for record in sorted(
+                        validated,
+                        key=lambda item: (
+                            item.created_at,
+                            item.client_order_id,
+                        ),
+                    )
+                ],
+            }
+            encoded = json.dumps(
+                payload,
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            ) + "\n"
+            descriptor = os.open(
+                self.temp_path,
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                0o600,
+            )
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as temp_file:
+                temp_file.write(encoded)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            os.replace(self.temp_path, self.path)
+            os.chmod(self.path, 0o600)
+        except WebullLiveOrderStoreError:
+            raise
+        except (OSError, TypeError, ValueError) as error:
+            try:
+                self.temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise WebullLiveOrderStoreError(
+                "LIVE_ORDER_STORE_UNAVAILABLE"
+            ) from error
+
+    def load(self) -> dict[str, WebullLiveOrderRecord]:
+        with self._locked(exclusive=False):
+            return self._load_unlocked()
+
+    def get(
+        self,
+        client_order_id: str,
+    ) -> WebullLiveOrderRecord | None:
+        with self._locked(exclusive=False):
+            return self._load_unlocked().get(client_order_id)
+
+    def reserve(
+        self,
+        intent: WebullOrderIntent,
+        *,
+        now: datetime,
+    ) -> WebullLiveOrderRecord:
+        with self._locked(exclusive=True):
+            identity = build_order_identity(intent)
+            records = self._load_unlocked()
+            if identity.client_order_id in records or any(
+                item.idempotency_key == identity.idempotency_key
+                for item in records.values()
+            ):
+                raise WebullLiveOrderStoreError(
+                    "DUPLICATE_ORDER_INTENT"
+                )
+            record = validate_live_order_record(
+                WebullLiveOrderRecord(
+                    idempotency_key=identity.idempotency_key,
+                    client_order_id=identity.client_order_id,
+                    strategy_name=intent.strategy_name,
+                    trading_date=intent.trading_date,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    quantity=intent.quantity,
+                    limit_price=float(intent.limit_price),
+                    proposed_exposure=round(
+                        intent.quantity * float(intent.limit_price),
+                        2,
+                    ),
+                    state="RESERVED",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            records[record.client_order_id] = record
+            self._save_unlocked(records)
+            return record
+
+    def _require_record_unlocked(
+        self,
+        records: dict[str, WebullLiveOrderRecord],
+        client_order_id: str,
+    ) -> WebullLiveOrderRecord:
+        record = records.get(client_order_id)
+        if record is None:
+            raise WebullLiveOrderStoreError("ORDER_INTENT_NOT_TRACKED")
+        return record
+
+    @staticmethod
+    def _validated_update_time(
+        value: datetime,
+        record: WebullLiveOrderRecord,
+    ) -> datetime:
+        normalized = _normalized_utc_datetime(
+            value,
+            "updated_at",
+            required=True,
+        )
+        if normalized < record.updated_at:
+            raise WebullLiveOrderStoreError(
+                "ORDER_TIMESTAMP_INVALID"
+            )
+        return normalized
+
+    def mark_submission_unknown(
+        self,
+        client_order_id: str,
+        *,
+        now: datetime,
+    ) -> WebullLiveOrderRecord:
+        with self._locked(exclusive=True):
+            records = self._load_unlocked()
+            current = self._require_record_unlocked(
+                records,
+                client_order_id,
+            )
+            if current.state != "RESERVED":
+                raise WebullLiveOrderStoreError(
+                    "ORDER_STATE_TRANSITION_INVALID"
+                )
+            updated = validate_live_order_record(
+                replace(
+                    current,
+                    state="SUBMISSION_UNKNOWN",
+                    updated_at=self._validated_update_time(now, current),
+                )
+            )
+            records[client_order_id] = updated
+            self._save_unlocked(records)
+            return updated
+
+    @staticmethod
+    def _transition_allowed(current_state: str, state: str) -> bool:
+        if current_state == "SUBMISSION_UNKNOWN":
+            return state in _BROKER_ORDER_STATES
+        if current_state == "SUBMITTED":
+            return state in _BROKER_ORDER_STATES
+        if current_state == "PARTIAL_FILLED":
+            return state in {
+                "PARTIAL_FILLED",
+                "FILLED",
+                "CANCELLED",
+                "FAILED",
+            }
+        if current_state in _TERMINAL_ORDER_STATES:
+            return state == current_state
+        return False
+
+    def record_reconciliation(
+        self,
+        client_order_id: str,
+        *,
+        state: str,
+        broker_order_id: str,
+        filled_quantity: float,
+        filled_price: float | None,
+        checked_at: datetime,
+    ) -> WebullLiveOrderRecord:
+        with self._locked(exclusive=True):
+            records = self._load_unlocked()
+            current = self._require_record_unlocked(
+                records,
+                client_order_id,
+            )
+            normalized_state = _normalized_required_code(state, "state")
+            if not self._transition_allowed(
+                current.state,
+                normalized_state,
+            ):
+                raise WebullLiveOrderStoreError(
+                    "ORDER_STATE_TRANSITION_INVALID"
+                )
+            normalized_broker_order_id = _normalized_required_code(
+                broker_order_id,
+                "broker_order_id",
+            )
+            if current.broker_order_id not in {
+                None,
+                normalized_broker_order_id,
+            }:
+                raise WebullLiveOrderStoreError(
+                    "ORDER_BROKER_ID_MISMATCH"
+                )
+            normalized_filled_quantity = _normalized_nonnegative_number(
+                filled_quantity,
+                "filled_quantity",
+            )
+            if normalized_filled_quantity < current.filled_quantity:
+                raise WebullLiveOrderStoreError(
+                    "ORDER_FILL_QUANTITY_DECREASED"
+                )
+            normalized_filled_price = (
+                None
+                if filled_price is None
+                else _normalized_positive_price(
+                    filled_price,
+                    "filled_price",
+                )
+            )
+            normalized_checked_at = self._validated_update_time(
+                checked_at,
+                current,
+            )
+            updated = validate_live_order_record(
+                replace(
+                    current,
+                    state=normalized_state,
+                    updated_at=normalized_checked_at,
+                    broker_order_id=normalized_broker_order_id,
+                    filled_quantity=normalized_filled_quantity,
+                    filled_price=normalized_filled_price,
+                    last_reconciled_at=normalized_checked_at,
+                    failure_reason=None,
+                )
+            )
+            records[client_order_id] = updated
+            self._save_unlocked(records)
+            return updated
+
+    def record_failure(
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+        checked_at: datetime,
+    ) -> WebullLiveOrderRecord:
+        with self._locked(exclusive=True):
+            records = self._load_unlocked()
+            current = self._require_record_unlocked(
+                records,
+                client_order_id,
+            )
+            normalized_checked_at = self._validated_update_time(
+                checked_at,
+                current,
+            )
+            updated = validate_live_order_record(
+                replace(
+                    current,
+                    updated_at=normalized_checked_at,
+                    last_reconciled_at=normalized_checked_at,
+                    failure_reason=_normalized_required_code(
+                        reason,
+                        "failure_reason",
+                    ),
+                )
+            )
+            records[client_order_id] = updated
+            self._save_unlocked(records)
+            return updated
+
+    def reconcilable(self) -> list[WebullLiveOrderRecord]:
+        with self._locked(exclusive=False):
+            records = self._load_unlocked()
+        return sorted(
+            (
+                record
+                for record in records.values()
+                if record.state
+                in {"SUBMISSION_UNKNOWN", "SUBMITTED", "PARTIAL_FILLED"}
+            ),
+            key=lambda item: (item.created_at, item.client_order_id),
+        )
