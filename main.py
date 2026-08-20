@@ -11,7 +11,6 @@ from trading_bot.utils import setup_logging
 AVAILABLE_MODES = (
     "market-day",
     "backfill",
-    "scanner-research",
     "scanner-realized-research",
     "test",
     "smoke",
@@ -91,21 +90,7 @@ def main() -> int:
         # -----------------------------------------
         # Local connection / validation modes
         # -----------------------------------------
-        if mode == "scanner-research":
-            if len(sys.argv) != 4:
-                print(
-                    "Usage: python main.py "
-                    "scanner-research "
-                    "START_DATE END_DATE"
-                )
-                return 2
-
-            bot.run_scanner_research(
-                sys.argv[2],
-                sys.argv[3],
-            )
-
-        elif mode == "scanner-realized-research":
+        if mode == "scanner-realized-research":
             if len(sys.argv) != 4:
                 print(
                     "Usage: python main.py "
@@ -168,11 +153,11 @@ def main() -> int:
         # Native-timeframe live workflow
         #
         # Manipulation:
-        #   Alpaca native 15Min opening candle
+        #   Webull native 15Min opening candle
         #
         # Quick Flip:
-        #   Alpaca native 15Min opening box
-        #   Alpaca native completed 5Min candles
+        #   Webull native 15Min opening box
+        #   Webull native completed 5Min candles
         # -----------------------------------------
         elif mode == "live":
             if len(sys.argv) != 2:

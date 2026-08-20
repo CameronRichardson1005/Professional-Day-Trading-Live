@@ -40,7 +40,6 @@ from .quick_flip_strategy import QuickFlipCandle
 from .config import (
     CANDIDATE_TICKERS,
     MANIPULATION_STRATEGY_NAME,
-    MARKET_DATA_FEED,
     NEW_TRADING_SPREADSHEET_ID,
     QUICK_FLIP_MONITOR_CUTOFF,
     QUICK_FLIP_MONITOR_INTERVAL_SECONDS,
@@ -215,14 +214,13 @@ class TradingBot:
         )
 
 
-    def run_scanner_research(
+    def _write_webull_scanner_research(
             self,
             start_date_str: str,
             end_date_str: str,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> dict:
         """
-        Compare scanner ranking models across Alpaca and Webull.
+        Write scanner ranking research from Webull history.
 
         Research only:
         - does not alter self.scanner
@@ -276,8 +274,6 @@ class TradingBot:
         # Webull is intentionally prefetched only once per symbol.
         # This avoids repeating a Webull history request for every
         # historical trading date in the research window.
-        webull_history = None
-
         try:
             webull = (
                 self._get_webull_strategy_market_data()
@@ -295,11 +291,10 @@ class TradingBot:
                 f"for {len(webull_history)} symbol(s)."
             )
 
-        except Exception as error:
-            print(
-                "Webull scanner research source failed: "
-                f"{error}"
-            )
+        except Exception:
+            raise RuntimeError(
+                "WEBULL_SCANNER_RESEARCH_UNAVAILABLE"
+            ) from None
 
         output_rows = []
         frequencies = {}
@@ -322,45 +317,17 @@ class TradingBot:
                 f"{date_str}"
             )
 
-            source_statistics = {}
-
-            try:
-                source_statistics[
-                    "ALPACA"
-                ] = (
-                    self.alpaca.get_scanner_statistics(
-                        symbols_csv=universe_csv,
-                        date_str=date_str,
-                        feed=data_feed,
-                    )
+            statistics = (
+                webull
+                .scanner_statistics_from_daily_history(
+                    daily_history=webull_history,
+                    date_str=date_str,
+                    lookback_days=30,
                 )
-
-            except Exception as error:
-                print(
-                    f"{date_str} Alpaca research "
-                    f"failed: {error}"
-                )
-
-            if webull_history is not None:
-                try:
-                    source_statistics[
-                        "WEBULL"
-                    ] = (
-                        webull
-                        .scanner_statistics_from_daily_history(
-                            daily_history=(
-                                webull_history
-                            ),
-                            date_str=date_str,
-                            lookback_days=30,
-                        )
-                    )
-
-                except Exception as error:
-                    print(
-                        f"{date_str} Webull research "
-                        f"failed: {error}"
-                    )
+            )
+            source_statistics = {
+                "WEBULL": statistics,
+            }
 
             for source, statistics in (
                 source_statistics.items()
@@ -382,10 +349,7 @@ class TradingBot:
 
                 v4_factors = {}
 
-                if (
-                    source == "WEBULL"
-                    and webull_history is not None
-                ):
+                if source == "WEBULL":
                     (
                         v4_rankings,
                         v4_factors,
@@ -697,7 +661,7 @@ class TradingBot:
         - permanent production symbols are included for
           realized strategy outcomes;
         - scanner ranking remains controlled by the existing
-          candidate-only scanner-research workflow;
+          candidate-only Webull scanner research;
         - existing valid Webull minute-cache sessions are reused;
         - no Google Sheets writes;
         - no dashboard publishing;
@@ -751,7 +715,7 @@ class TradingBot:
 
         # Permanent production symbols are always observed.
         # Candidate scanner rankings remain produced by the
-        # existing candidate-only scanner-research workflow.
+        # existing candidate-only Webull scanner research.
         symbols = sorted(
             set(TICKERS)
             | set(CANDIDATE_TICKERS)
@@ -781,11 +745,11 @@ class TradingBot:
             f"{len(symbols)}"
         )
 
-        # Reuse the existing scanner-research implementation.
-        # Its universe remains candidate-only, preserving the
+        # Reuse the Webull-only scanner research writer. Its
+        # universe remains candidate-only, preserving the
         # V1/V2/V3/V4 scanner comparison exactly as designed.
         scanner_result = (
-            self.run_scanner_research(
+            self._write_webull_scanner_research(
                 start_date_str,
                 end_date_str,
             )

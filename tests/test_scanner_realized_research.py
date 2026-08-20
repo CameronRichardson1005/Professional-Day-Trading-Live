@@ -35,7 +35,7 @@ def test_realized_research_uses_full_production_universe(
 
     scanner_calls = []
 
-    def fake_scanner_research(
+    def fake_webull_scanner_research(
         start_date_str,
         end_date_str,
     ):
@@ -52,8 +52,8 @@ def test_realized_research_uses_full_production_universe(
             ),
         }
 
-    bot.run_scanner_research = (
-        fake_scanner_research
+    bot._write_webull_scanner_research = (
+        fake_webull_scanner_research
     )
 
     market_calls = []

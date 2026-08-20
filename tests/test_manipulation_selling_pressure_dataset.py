@@ -5,6 +5,10 @@ from trading_bot.manipulation_selling_pressure_dataset import (
 )
 
 
+def test_dataset_module_preserves_provider_neutral_atr_helpers():
+    assert callable(build_atr_by_date)
+
+
 def daily_bar(
     date,
     *,
