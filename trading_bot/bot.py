@@ -688,7 +688,6 @@ class TradingBot:
             self,
             start_date_str: str,
             end_date_str: str,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> dict:
         """
         Build a repeatable realized-strategy research dataset
@@ -789,7 +788,6 @@ class TradingBot:
             self.run_scanner_research(
                 start_date_str,
                 end_date_str,
-                data_feed=data_feed,
             )
         )
 
@@ -1006,7 +1004,6 @@ class TradingBot:
     def refresh_symbols_for_date(
             self,
             date_str: str,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> list[str]:
         """
         Refresh the production trading universe.
@@ -1380,7 +1377,6 @@ class TradingBot:
     def build_manipulation_selling_pressure_shadows(
             self,
             date_str: str,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> dict:
         """
         Build forward research-only selling-pressure variants.
@@ -1431,7 +1427,6 @@ class TradingBot:
                 symbols_csv=",".join(symbols),
                 start_date=history_start,
                 end_date=date_str,
-                feed=data_feed,
             )
         )
 
@@ -2420,7 +2415,6 @@ class TradingBot:
             shadows = (
                 self.build_manipulation_selling_pressure_shadows(
                     date_str=date_str,
-                    data_feed=MARKET_DATA_FEED,
                 )
             )
 
@@ -2830,7 +2824,6 @@ class TradingBot:
             date_str: str,
             now_fn=None,
             sleep_fn=None,
-            data_feed: str = MARKET_DATA_FEED,
             stream_factory=None,
             preview_service_factory=None,
             write_sheets: bool = False,
@@ -2986,7 +2979,6 @@ class TradingBot:
                     symbols=list(
                         self.stocks
                     ),
-                    feed=data_feed,
                 )
 
                 stream_stop_event = Event()
@@ -3023,8 +3015,7 @@ class TradingBot:
                 )
 
                 print(
-                    "Starting Quick Flip "
-                    f"{data_feed.upper()} "
+                    "Starting Quick Flip Webull "
                     "WebSocket collector..."
                 )
 
@@ -3987,7 +3978,6 @@ class TradingBot:
             date_str: str,
             source: str,
             processed_bars: dict[str, int],
-            data_feed: str = MARKET_DATA_FEED,
     ) -> None:
         try:
             result = self.dashboard.publish(
@@ -3995,7 +3985,6 @@ class TradingBot:
                 source=source,
                 stocks=self.stocks,
                 processed_bars=processed_bars,
-                data_feed=data_feed,
                 symbol_reliability=(
                     self.symbol_reliability
                 ),
@@ -4295,7 +4284,6 @@ class TradingBot:
             self,
             date_str: str,
             evaluation_end: datetime | None = None,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> dict:
         """
         Evaluate Quick Flip independently of Manipulation.
@@ -4531,7 +4519,6 @@ class TradingBot:
             self,
             date_str: str,
             evaluation_end: datetime | None = None,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> dict:
         """
         Evaluate Manipulation and Quick Flip independently.
@@ -4559,7 +4546,6 @@ class TradingBot:
             self._calculate_quick_flip_strategy(
                 date_str=date_str,
                 evaluation_end=evaluation_end,
-                data_feed=data_feed,
             )
         )
 
@@ -4617,13 +4603,12 @@ class TradingBot:
             self,
             date_str: str,
             evaluation_end: datetime | None = None,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> None:
         """
         Calculate the standalone live Manipulation strategy.
 
-        evaluation_end and data_feed remain in the signature for
-        compatibility with existing callers.
+        evaluation_end remains in the signature for compatibility
+        with existing callers.
         """
         self._calculate_manipulation_strategy(
             date_str=date_str,
@@ -4667,7 +4652,6 @@ class TradingBot:
             self,
             date_str: str,
             evaluation_end: datetime | None = None,
-            data_feed: str = MARKET_DATA_FEED,
     ) -> list[str]:
         """
         Evaluate the configured strategy without writing external
@@ -4676,10 +4660,7 @@ class TradingBot:
         print()
         print(f"Running strategy for {date_str}...")
 
-        if (
-            evaluation_end is None
-            and data_feed == MARKET_DATA_FEED
-        ):
+        if evaluation_end is None:
             # Preserve compatibility with the original one-argument
             # strategy interface and existing controlled tests.
             self.calculate_strategy(date_str)
@@ -4687,7 +4668,6 @@ class TradingBot:
             self.calculate_strategy(
                 date_str=date_str,
                 evaluation_end=evaluation_end,
-                data_feed=data_feed,
             )
 
         invest_symbols = self.current_invest_symbols()
@@ -5532,7 +5512,6 @@ class TradingBot:
             shadows = (
                 self.build_manipulation_selling_pressure_shadows(
                     date_str=date_str,
-                    data_feed=MARKET_DATA_FEED,
                 )
             )
         except Exception as error:

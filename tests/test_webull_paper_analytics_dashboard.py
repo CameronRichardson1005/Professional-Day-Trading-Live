@@ -148,7 +148,6 @@ def test_exporter_includes_paper_analytics():
         source="LIVE_MANIPULATION",
         stocks={},
         processed_bars={},
-        data_feed="iex",
         paper_analytics=analytics,
     )
 
@@ -161,7 +160,6 @@ def test_exporter_omits_paper_analytics_when_missing():
         source="LIVE_MANIPULATION",
         stocks={},
         processed_bars={},
-        data_feed="iex",
     )
 
     assert "paperAnalytics" not in payload

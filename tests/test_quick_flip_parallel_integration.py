@@ -185,7 +185,6 @@ def test_parallel_strategies_keep_results_separate():
                 0,
                 tzinfo=eastern,
             ),
-            data_feed="iex",
         )
     )
 
@@ -274,7 +273,6 @@ def test_shared_opening_gate_keeps_strategies_independent():
                 0,
                 tzinfo=eastern,
             ),
-            data_feed="iex",
         )
     )
 
@@ -322,7 +320,6 @@ def test_missing_quick_flip_atr_is_recorded_safely():
 
     bot._calculate_quick_flip_strategy(
         date_str="2026-08-11",
-        data_feed="iex",
     )
 
     assert (
@@ -347,7 +344,6 @@ def test_quick_flip_uses_0945_to_1100_window():
 
     bot._calculate_quick_flip_strategy(
         date_str="2026-08-11",
-        data_feed="iex",
     )
 
     assert len(
@@ -381,7 +377,6 @@ def test_quick_flip_never_changes_stock_stop_fields():
 
     bot._calculate_quick_flip_strategy(
         date_str="2026-08-11",
-        data_feed="iex",
     )
 
     assert stock.stop_loss == 8.88

@@ -38,13 +38,11 @@ def test_realized_research_uses_full_production_universe(
     def fake_scanner_research(
         start_date_str,
         end_date_str,
-        data_feed,
     ):
         scanner_calls.append(
             (
                 start_date_str,
                 end_date_str,
-                data_feed,
             )
         )
 
@@ -205,7 +203,6 @@ def test_realized_research_uses_full_production_universe(
         bot.run_scanner_realized_research(
             "2026-08-13",
             "2026-08-13",
-            data_feed="iex",
         )
     )
 
@@ -221,7 +218,6 @@ def test_realized_research_uses_full_production_universe(
         (
             "2026-08-13",
             "2026-08-13",
-            "iex",
         )
     ]
 

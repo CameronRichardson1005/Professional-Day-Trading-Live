@@ -167,7 +167,6 @@ def test_live_monitor_fetches_static_inputs_once():
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
     )
 
     assert bot.webull_strategy_market_data.opening_calls == 1
@@ -182,7 +181,6 @@ def test_live_monitor_uses_native_5min_bars():
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
     )
 
     first = bot.webull_strategy_market_data.five_minute_calls[0]
@@ -217,7 +215,6 @@ def test_live_monitor_does_not_use_1min_websocket():
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
         stream_factory=ForbiddenStream,
     )
 
@@ -300,7 +297,6 @@ def test_only_completed_native_5min_candles_are_evaluated():
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
     )
 
     first_evaluation = captured[0]
@@ -325,7 +321,6 @@ def test_live_monitor_does_not_create_stop_fields():
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
     )
 
     stock = bot.stocks["TEST"]
@@ -345,7 +340,6 @@ def test_live_monitor_stops_at_1100():
             tzinfo=EASTERN,
         ),
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
     )
 
     assert bot.webull_strategy_market_data.opening_calls == 0
@@ -435,7 +429,6 @@ def test_same_quick_flip_signal_is_previewed_once():
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
         preview_service_factory=(
             FakePreviewService
         ),
@@ -522,7 +515,6 @@ def test_quick_flip_preview_ready_sends_one_macos_notification(
         date_str="2026-08-11",
         now_fn=clock.now,
         sleep_fn=lambda seconds: None,
-        data_feed="iex",
         preview_service_factory=(
             FakePreviewService
         ),

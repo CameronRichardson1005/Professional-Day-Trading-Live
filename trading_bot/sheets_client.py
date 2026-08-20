@@ -8,6 +8,7 @@ from .config import (
     SCOPES,
     SHEETS_REQUEST_TIMEOUT,
     SPREADSHEET_ID,
+    WEBULL_DATA_SOURCE,
 )
 
 WHITE = {
@@ -2463,7 +2464,7 @@ class SheetsClient:
             date_str,
             completed_at,
             os.getenv("TRADING_RUN_MODE", "MANUAL"),
-            os.getenv("ALPACA_DATA_FEED", "iex").upper(),
+            WEBULL_DATA_SOURCE.upper(),
             "COMPLETE",
             "COMPLETE",
             (
@@ -2802,7 +2803,7 @@ class SheetsClient:
         timestamp: str,
     ) -> tuple[str, str]:
         """
-        Return UTC and New York timestamp labels for one Alpaca bar.
+        Return UTC and New York timestamp labels for one market-data bar.
         """
         from datetime import datetime
         from zoneinfo import ZoneInfo

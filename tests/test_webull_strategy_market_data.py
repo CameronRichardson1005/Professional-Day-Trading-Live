@@ -1,3 +1,7 @@
+import inspect
+
+from webull.data.common.timespan import Timespan
+
 from trading_bot.webull_strategy_market_data import (
     WebullStrategyMarketData,
     _normalize_bar,
@@ -68,6 +72,100 @@ def raw_bar(
         "volume": str(volume),
         "trading_session": "RTH",
     }
+
+
+def test_public_webull_methods_do_not_expose_feed_parameter():
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_scanner_statistics
+    ).parameters
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_opening_reliability
+    ).parameters
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_historical_opening_15min_bars
+    ).parameters
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_opening_15min_bars
+    ).parameters
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_previous_day_ranges_all
+    ).parameters
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_historical_5min_bars
+    ).parameters
+    assert "feed" not in inspect.signature(
+        WebullStrategyMarketData.get_historical_1min_bars
+    ).parameters
+
+
+def test_public_webull_methods_preserve_history_requests(
+        monkeypatch,
+):
+    adapter = WebullStrategyMarketData(
+        market_data=None
+    )
+    calls = []
+
+    def fake_history(**kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(
+        adapter,
+        "_history",
+        fake_history,
+    )
+
+    adapter.get_scanner_statistics(
+        symbols_csv="AAA",
+        date_str="2026-08-13",
+    )
+    adapter.get_opening_reliability(
+        symbols_csv="AAA",
+        date_str="2026-08-13",
+    )
+    adapter.get_historical_opening_15min_bars(
+        symbols_csv="AAA",
+        start_date="2026-08-13",
+        end_date="2026-08-13",
+    )
+    adapter.get_opening_15min_bars(
+        symbols_csv="AAA",
+        date_str="2026-08-13",
+    )
+    adapter.get_previous_day_ranges_all(
+        symbols_csv="AAA",
+        date_str="2026-08-13",
+    )
+    adapter.get_historical_5min_bars(
+        symbols_csv="AAA",
+        start_iso="2026-08-13T13:45:00Z",
+        end_iso="2026-08-13T13:50:00Z",
+    )
+    adapter.get_historical_1min_bars(
+        symbols_csv="AAA",
+        start_iso="2026-08-13T13:45:00Z",
+        end_iso="2026-08-13T13:50:00Z",
+    )
+
+    assert [call["symbol"] for call in calls] == [
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+    ]
+    assert [call["timespan"] for call in calls] == [
+        Timespan.D,
+        Timespan.M15,
+        Timespan.M15,
+        Timespan.M15,
+        Timespan.D,
+        Timespan.M5,
+        Timespan.M1,
+    ]
 
 
 def test_normalizes_real_webull_shape():

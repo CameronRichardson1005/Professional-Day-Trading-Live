@@ -41,7 +41,7 @@ def test_complete_invest_includes_levels():
     )
 
     assert payload["status"] == "COMPLETE"
-    assert payload["dataFeed"] == "IEX"
+    assert payload["dataFeed"] == "WEBULL"
     assert payload["symbols"][0]["signal"] == "INVEST"
     assert payload["symbols"][0]["levels"] == {
         "buy": 9.0,
@@ -178,7 +178,7 @@ def test_publish_uses_read_only_endpoint_contract():
         ),
     }
     assert calls[0][1]["timeout"] == (5, 15)
-    assert calls[0][1]["json"]["dataFeed"] == "IEX"
+    assert calls[0][1]["json"]["dataFeed"] == "WEBULL"
 
 
 def test_complete_invest_includes_outcome():
@@ -242,7 +242,6 @@ def test_payload_includes_optional_symbol_reliability():
         processed_bars={
             "OPEN": 15,
         },
-        data_feed="iex",
         symbol_reliability=reliability,
     )
 
@@ -296,7 +295,6 @@ def test_payload_includes_optional_symbol_reliability():
         processed_bars={
             "OPEN": 15,
         },
-        data_feed="iex",
         symbol_reliability=reliability,
     )
 
@@ -327,7 +325,6 @@ def test_payload_includes_manual_production_health():
         source="LIVE",
         stocks={"TEST": stock},
         processed_bars={"TEST": 15},
-        data_feed="iex",
         run_mode="MANUAL",
     )
 
@@ -348,7 +345,6 @@ def test_payload_includes_scheduled_run_mode():
         source="LIVE",
         stocks={"TEST": stock},
         processed_bars={"TEST": 15},
-        data_feed="iex",
         run_mode="SCHEDULED",
     )
 
@@ -399,7 +395,6 @@ def test_invest_symbol_exports_webull_preview():
         source="LIVE",
         stocks={"SOFI": stock},
         processed_bars={"SOFI": 15},
-        data_feed="iex",
     )
 
     preview = payload["symbols"][0]["webullPreview"]
@@ -433,7 +428,6 @@ def test_no_invest_symbol_does_not_export_webull_preview():
         source="LIVE",
         stocks={"RIVN": stock},
         processed_bars={"RIVN": 15},
-        data_feed="iex",
     )
 
     assert "webullPreview" not in payload["symbols"][0]
@@ -449,7 +443,6 @@ def test_more_than_fifteen_bars_remains_complete():
         processed_bars={
             "OPEN": 45,
         },
-        data_feed="iex",
     )
 
     symbol = payload["symbols"][0]
@@ -475,7 +468,6 @@ def test_webull_preview_never_reports_submitted():
         source="LIVE_MANIPULATION",
         stocks={"OPEN": stock},
         processed_bars={"OPEN": 38},
-        data_feed="iex",
     )
 
     preview = payload["symbols"][0]["webullPreview"]
@@ -500,7 +492,6 @@ def test_dashboard_caps_opening_bars_processed_at_fifteen():
         source="LIVE_MANIPULATION",
         stocks={"OPEN": stock},
         processed_bars={"OPEN": 18},
-        data_feed="iex",
     )
 
     symbol_payload = payload["symbols"][0]
@@ -531,7 +522,6 @@ def test_payload_includes_redacted_webull_approval_status():
         processed_bars={
             "OPEN": 38,
         },
-        data_feed="iex",
         webull_approvals=approvals,
     )
 
@@ -553,7 +543,6 @@ def test_payload_does_not_add_approval_fields_by_default():
         processed_bars={
             "OPEN": 38,
         },
-        data_feed="iex",
     )
 
     assert "webullApprovals" not in payload
@@ -582,7 +571,6 @@ def test_payload_includes_optional_paper_performance():
         processed_bars={
             "TEST": 15,
         },
-        data_feed="iex",
         paper_performance=performance,
     )
 
@@ -602,7 +590,6 @@ def test_payload_omits_paper_performance_when_unavailable():
         processed_bars={
             "TEST": 15,
         },
-        data_feed="iex",
     )
 
     assert "paperPerformance" not in payload
@@ -651,7 +638,6 @@ def test_publish_passes_paper_performance_to_endpoint():
         processed_bars={
             "TEST": 15,
         },
-        data_feed="iex",
         paper_performance=performance,
     )
 
@@ -684,7 +670,6 @@ def test_payload_includes_optional_paper_portfolio():
         processed_bars={
             "TEST": 15,
         },
-        data_feed="iex",
         paper_portfolio=portfolio,
     )
 
@@ -701,7 +686,6 @@ def test_payload_omits_paper_portfolio_when_unavailable():
         processed_bars={
             "TEST": 15,
         },
-        data_feed="iex",
     )
 
     assert "paperPortfolio" not in payload
@@ -751,7 +735,6 @@ def test_publish_passes_paper_portfolio_to_endpoint():
         processed_bars={
             "TEST": 15,
         },
-        data_feed="iex",
         paper_portfolio=portfolio,
     )
 

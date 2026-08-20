@@ -12,13 +12,11 @@ class FakeWebull:
         symbols_csv,
         start_date,
         end_date,
-        feed,
     ):
         self.calls.append({
             "symbols_csv": symbols_csv,
             "start_date": start_date,
             "end_date": end_date,
-            "feed": feed,
         })
 
         return {
@@ -114,7 +112,6 @@ def test_shadow_builder_does_not_modify_live_manipulation_trade():
     shadows = (
         bot.build_manipulation_selling_pressure_shadows(
             date_str="2026-08-13",
-            data_feed="iex",
         )
     )
 

@@ -10,7 +10,7 @@ from .config import (
     DASHBOARD_SITE_TOKEN,
     DASHBOARD_URL,
     MANIPULATION_STRATEGY_NAME,
-    MARKET_DATA_FEED,
+    WEBULL_DATA_SOURCE,
 )
 from .models import Stock
 
@@ -402,7 +402,6 @@ class DashboardExporter:
             source: str,
             stocks: dict[str, Stock],
             processed_bars: dict[str, int],
-            data_feed: str = MARKET_DATA_FEED,
             symbol_reliability: list[dict[str, Any]] | None = None,
             run_mode: str = "MANUAL",
             webull_approvals: list[dict[str, Any]] | None = None,
@@ -424,12 +423,6 @@ class DashboardExporter:
                 "Unsupported dashboard source: "
                 f"{source}. Expected one of: "
                 + ", ".join(sorted(supported_sources))
-            )
-
-        data_feed = data_feed.strip().lower()
-        if data_feed not in {"iex", "sip"}:
-            raise ValueError(
-                "Dashboard sessions must use IEX or SIP market data."
             )
 
         symbols = [
@@ -465,7 +458,7 @@ class DashboardExporter:
             "id": f"{source.lower()}-{date_str}",
             "tradingDate": date_str,
             "source": source,
-            "dataFeed": data_feed.upper(),
+            "dataFeed": WEBULL_DATA_SOURCE.upper(),
             "status": status,
             "updatedAt": updated_at,
             "symbols": symbols,
@@ -529,7 +522,6 @@ class DashboardExporter:
             source: str,
             stocks: dict[str, Stock],
             processed_bars: dict[str, int],
-            data_feed: str = MARKET_DATA_FEED,
             symbol_reliability: list[dict[str, Any]] | None = None,
             run_mode: str = "MANUAL",
             webull_approvals: list[dict[str, Any]] | None = None,
@@ -551,7 +543,6 @@ class DashboardExporter:
             source=source,
             stocks=stocks,
             processed_bars=processed_bars,
-            data_feed=data_feed,
             symbol_reliability=symbol_reliability,
             run_mode=run_mode,
             webull_approvals=webull_approvals,

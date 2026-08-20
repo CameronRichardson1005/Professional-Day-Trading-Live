@@ -439,7 +439,6 @@ class WebullStrategyMarketData:
         symbols_csv: str,
         date_str: str,
         lookback_days: int = 30,
-        feed: str | None = None,
     ) -> list[StockStats]:
         """
         Webull implementation of scanner statistics.
@@ -447,8 +446,6 @@ class WebullStrategyMarketData:
         The method intentionally mirrors Alpaca's 30-valid-session
         scanner methodology for research comparisons.
         """
-        del feed
-
         history = self.get_daily_history(
             symbols_csv=symbols_csv,
             count=max(
@@ -496,7 +493,6 @@ class WebullStrategyMarketData:
         symbols_csv: str,
         date_str: str,
         lookback_days: int = 10,
-        feed: str | None = None,
     ) -> list[OpeningReliability]:
         """
         Measure availability of Webull's native completed
@@ -507,8 +503,6 @@ class WebullStrategyMarketData:
         consume Webull native timeframe bars, so reliability is
         measured against the native opening bar actually required.
         """
-        del feed
-
         if lookback_days < 1:
             raise ValueError(
                 "lookback_days must be at least 1."
@@ -628,7 +622,6 @@ class WebullStrategyMarketData:
         symbols_csv: str,
         start_date: str,
         end_date: str,
-        feed: str | None = None,
     ) -> dict[str, list[dict]]:
         """
         Return Webull native 09:30 ET 15-minute opening bars
@@ -643,8 +636,6 @@ class WebullStrategyMarketData:
 
         This is read-only historical market data.
         """
-        del feed
-
         start = datetime.strptime(
             start_date,
             "%Y-%m-%d",
@@ -776,13 +767,10 @@ class WebullStrategyMarketData:
         *,
         symbols_csv: str,
         date_str: str,
-        feed: str | None = None,
     ) -> dict[
         str,
         dict | None,
     ]:
-        del feed
-
         trading_date = (
             datetime.strptime(
                 date_str,
@@ -839,13 +827,10 @@ class WebullStrategyMarketData:
         *,
         symbols_csv: str,
         date_str: str,
-        feed: str | None = None,
     ) -> dict[
         str,
         float | None,
     ]:
-        del feed
-
         trading_date = (
             datetime.strptime(
                 date_str,
@@ -1034,13 +1019,10 @@ class WebullStrategyMarketData:
         symbols_csv: str,
         start_iso: str,
         end_iso: str,
-        feed: str | None = None,
     ) -> dict[
         str,
         list[dict],
     ]:
-        del feed
-
         return self._historical_intraday(
             symbols_csv=symbols_csv,
             start_iso=start_iso,
@@ -1055,13 +1037,10 @@ class WebullStrategyMarketData:
         symbols_csv: str,
         start_iso: str,
         end_iso: str,
-        feed: str | None = None,
     ) -> dict[
         str,
         list[dict],
     ]:
-        del feed
-
         return self._historical_intraday(
             symbols_csv=symbols_csv,
             start_iso=start_iso,
