@@ -178,6 +178,59 @@ def test_rejects_negative_numbers():
         })
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["nan", "inf", "-inf"],
+)
+def test_rejects_non_finite_numbers(value):
+    with pytest.raises(
+        WebullResponseError,
+        match="must be finite",
+    ):
+        parse_account_balance({
+            "available_cash": value,
+        })
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["nan", "inf", "-inf"],
+)
+def test_rejects_non_finite_position_numbers(value):
+    with pytest.raises(
+        WebullResponseError,
+        match="must be finite",
+    ):
+        parse_positions([
+            {
+                "symbol": "AAPL",
+                "quantity": value,
+                "market_price": "100",
+                "market_value": "200",
+            }
+        ])
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["nan", "inf", "-inf"],
+)
+def test_rejects_non_finite_open_order_numbers(value):
+    with pytest.raises(
+        WebullResponseError,
+        match="must be finite",
+    ):
+        parse_open_orders([
+            {
+                "symbol": "AAPL",
+                "side": "BUY",
+                "quantity": "10",
+                "filled_quantity": "0",
+                "limit_price": value,
+            }
+        ])
+
+
 def test_parses_webull_us_currency_asset_balance():
     result = parse_account_balance({
         "account_currency_assets": [

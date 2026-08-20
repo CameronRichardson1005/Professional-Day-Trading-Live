@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 
 from .config import (
     WEBULL_ALLOW_MARGIN,
@@ -110,6 +111,12 @@ class WebullSafetyGate:
             )
 
         if (
+            not isfinite(operational_cap)
+            or not isfinite(hard_cap)
+        ):
+            return reject("INVALID_EXPOSURE_CAP")
+
+        if (
             operational_cap <= 0
             or hard_cap <= 0
             or operational_cap > hard_cap
@@ -118,6 +125,17 @@ class WebullSafetyGate:
 
         if not account.data_is_current:
             return reject("ACCOUNT_DATA_STALE_OR_UNKNOWN")
+
+        if not isfinite(account.available_cash):
+            return reject("INVALID_AVAILABLE_CASH")
+
+        if not isfinite(account.position_exposure):
+            return reject("INVALID_POSITION_EXPOSURE")
+
+        if not isfinite(account.open_buy_order_exposure):
+            return reject(
+                "INVALID_OPEN_BUY_ORDER_EXPOSURE"
+            )
 
         account_type = (
             account.account_type.strip().upper()
@@ -141,10 +159,16 @@ class WebullSafetyGate:
             if not WEBULL_ALLOW_SHORT_SELLING:
                 return reject("ONLY_LONG_BUY_ORDERS_ALLOWED")
 
-        if proposal.quantity <= 0:
+        if (
+            not isfinite(proposal.quantity)
+            or proposal.quantity <= 0
+        ):
             return reject("INVALID_QUANTITY")
 
-        if proposal.limit_price <= 0:
+        if (
+            not isfinite(proposal.limit_price)
+            or proposal.limit_price <= 0
+        ):
             return reject("INVALID_LIMIT_PRICE")
 
         if proposed_exposure <= 0:

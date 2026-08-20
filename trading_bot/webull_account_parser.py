@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 
@@ -93,6 +94,11 @@ def _number(
         raise WebullResponseError(
             f"{label} must be numeric."
         ) from error
+
+    if not isfinite(result):
+        raise WebullResponseError(
+            f"{label} must be finite."
+        )
 
     if result < 0:
         raise WebullResponseError(

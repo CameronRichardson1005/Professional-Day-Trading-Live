@@ -1,3 +1,5 @@
+import pytest
+
 from trading_bot.webull_safety import (
     WebullAccountState,
     WebullOrderProposal,
@@ -195,6 +197,77 @@ def test_invalid_quantity_is_rejected():
 
     assert not decision.allowed
     assert decision.reason == "INVALID_QUANTITY"
+
+
+@pytest.mark.parametrize(
+    "non_finite",
+    [float("nan"), float("inf"), float("-inf")],
+)
+@pytest.mark.parametrize(
+    ("target", "field", "reason"),
+    [
+        (
+            "account",
+            "available_cash",
+            "INVALID_AVAILABLE_CASH",
+        ),
+        (
+            "account",
+            "position_exposure",
+            "INVALID_POSITION_EXPOSURE",
+        ),
+        (
+            "account",
+            "open_buy_order_exposure",
+            "INVALID_OPEN_BUY_ORDER_EXPOSURE",
+        ),
+        (
+            "proposal",
+            "quantity",
+            "INVALID_QUANTITY",
+        ),
+        (
+            "proposal",
+            "limit_price",
+            "INVALID_LIMIT_PRICE",
+        ),
+        (
+            "gate",
+            "operational_cap_override",
+            "INVALID_EXPOSURE_CAP",
+        ),
+        (
+            "gate",
+            "hard_cap_override",
+            "INVALID_EXPOSURE_CAP",
+        ),
+    ],
+)
+def test_non_finite_values_fail_closed(
+    target,
+    field,
+    reason,
+    non_finite,
+):
+    account_overrides = {}
+    proposal_overrides = {}
+    gate_overrides = {}
+
+    if target == "account":
+        account_overrides[field] = non_finite
+    elif target == "proposal":
+        proposal_overrides[field] = non_finite
+    else:
+        gate_overrides[field] = non_finite
+
+    decision = WebullSafetyGate.evaluate(
+        account=account(**account_overrides),
+        proposal=proposal(**proposal_overrides),
+        **gate_overrides,
+    )
+
+    assert not decision.allowed
+    assert decision.reason == reason
 
 
 def test_real_submission_remains_disabled():

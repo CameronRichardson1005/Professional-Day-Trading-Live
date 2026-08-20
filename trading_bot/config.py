@@ -1,4 +1,5 @@
 import os
+from math import isfinite
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -277,6 +278,18 @@ WEBULL_OPERATIONAL_EXPOSURE_CAP_DOLLARS = float(
         "475",
     )
 )
+
+if not isfinite(WEBULL_MAX_TOTAL_EXPOSURE_DOLLARS):
+    raise RuntimeError(
+        "WEBULL_MAX_TOTAL_EXPOSURE_DOLLARS must be finite."
+    )
+
+if not isfinite(
+    WEBULL_OPERATIONAL_EXPOSURE_CAP_DOLLARS
+):
+    raise RuntimeError(
+        "WEBULL_OPERATIONAL_EXPOSURE_CAP_DOLLARS must be finite."
+    )
 
 WEBULL_REQUIRE_CASH_ACCOUNT = True
 WEBULL_ALLOW_MARGIN = False
