@@ -93,6 +93,27 @@ def test_webull_failure_keeps_configured_symbols_without_fallback(capsys):
     assert "all configured market-data sources" not in output
 
 
+def test_webull_adapter_initialization_failure_keeps_configured_symbols(capsys):
+    bot = TradingBot()
+    original = list(bot.scanner.current_symbols)
+
+    def fail_to_initialize():
+        raise RuntimeError(
+            "WEBULL_APP_SECRET=DO_NOT_LOG"
+        )
+
+    bot._get_webull_strategy_market_data = fail_to_initialize
+
+    selected = bot.refresh_symbols_for_date("2026-08-13")
+
+    assert selected == original
+    assert bot.scanner_data_source is None
+    output = capsys.readouterr().out
+    assert "WEBULL scanner statistics failed" in output
+    assert "WEBULL scanner failed. Using existing tickers." in output
+    assert "DO_NOT_LOG" not in output
+
+
 def test_webull_native_opening_reliability(
         monkeypatch,
 ):

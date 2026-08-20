@@ -1001,9 +1001,8 @@ class TradingBot:
         reliability = None
         selected_source = None
 
-        market_data = self._get_webull_strategy_market_data()
-
         try:
+            market_data = self._get_webull_strategy_market_data()
             statistics = market_data.get_scanner_statistics(
                 symbols_csv=candidate_csv,
                 date_str=date_str,
@@ -1012,8 +1011,8 @@ class TradingBot:
                 raise RuntimeError(
                     "No scanner statistics were returned."
                 )
-        except Exception as error:
-            print(f"WEBULL scanner statistics failed: {error}")
+        except Exception:
+            print("WEBULL scanner statistics failed.")
             statistics = None
 
         if statistics is not None:
