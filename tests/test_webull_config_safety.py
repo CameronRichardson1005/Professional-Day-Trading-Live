@@ -5,8 +5,22 @@ import sys
 
 import pytest
 
+import trading_bot.config as config
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_alpaca_runtime_configuration_is_removed():
+    for name in (
+        "API_KEY",
+        "API_SECRET",
+        "BASE_URL",
+        "ALPACA_DATA_FEED",
+        "MARKET_DATA_FEED",
+        "MARKET_DATA_PROVIDER",
+    ):
+        assert not hasattr(config, name)
 
 
 @pytest.mark.parametrize(

@@ -62,21 +62,6 @@ class FakeWebullStrategyMarketData:
         return self.five_minute_bars
 
 
-class FakeAlpaca:
-    def __init__(self):
-        self.one_minute_calls = 0
-
-    def get_historical_1min_bars(
-        self,
-        **kwargs,
-    ):
-        self.one_minute_calls += 1
-
-        raise AssertionError(
-            "Quick Flip live must not request 1Min bars."
-        )
-
-
 class Clock:
     def __init__(self, values):
         self.values = list(values)
@@ -93,7 +78,6 @@ class Clock:
 
 def build_bot(
     *,
-    alpaca=None,
     monitor=None,
 ):
     bot = object.__new__(TradingBot)
@@ -105,12 +89,6 @@ def build_bot(
     }
 
     bot.symbols_csv = "TEST"
-
-    bot.alpaca = (
-        alpaca
-        if alpaca is not None
-        else FakeAlpaca()
-    )
 
     bot.webull_strategy_market_data = (
         FakeWebullStrategyMarketData()
@@ -197,9 +175,6 @@ def test_live_monitor_uses_native_5min_bars():
 
     assert "feed" not in first
 
-    assert bot.alpaca.one_minute_calls == 0
-
-
 def test_live_monitor_does_not_use_1min_websocket():
     bot = build_bot()
 
@@ -217,9 +192,6 @@ def test_live_monitor_does_not_use_1min_websocket():
         sleep_fn=lambda seconds: None,
         stream_factory=ForbiddenStream,
     )
-
-    assert bot.alpaca.one_minute_calls == 0
-
 
 def test_only_completed_native_5min_candles_are_evaluated():
     webull_market_data = (
@@ -345,9 +317,6 @@ def test_live_monitor_stops_at_1100():
     assert bot.webull_strategy_market_data.opening_calls == 0
     assert bot.webull_strategy_market_data.atr_calls == 0
     assert bot.webull_strategy_market_data.five_minute_calls == []
-    assert bot.alpaca.one_minute_calls == 0
-
-
 def test_same_quick_flip_signal_is_previewed_once():
     signal = SimpleNamespace(
         signal="INVEST",

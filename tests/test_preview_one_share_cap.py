@@ -1,6 +1,8 @@
 from trading_bot.config import (
+    WEBULL_CAPITAL_DEPLOYMENT_FRACTION,
     WEBULL_ORDER_SUBMISSION_ENABLED,
     WEBULL_PREVIEW_MAX_SHARES,
+    WEBULL_TRADING_KILL_SWITCH,
 )
 
 
@@ -13,3 +15,5 @@ def test_preview_share_cap_allows_capital_allocator_sizing():
 def test_capital_allocator_does_not_enable_order_submission():
     # Multi-share recommendations remain preview-only.
     assert WEBULL_ORDER_SUBMISSION_ENABLED is False
+    assert WEBULL_TRADING_KILL_SWITCH is True
+    assert WEBULL_CAPITAL_DEPLOYMENT_FRACTION == 0.9

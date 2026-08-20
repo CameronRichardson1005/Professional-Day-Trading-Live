@@ -54,10 +54,6 @@ class FakeWebullStrategyMarketData:
         return self.five_minute_bars
 
 
-class FakeAlpaca:
-    pass
-
-
 def five_minute_bar(
     start_minute,
     *,
@@ -135,8 +131,6 @@ def build_bot(
             },
         )
     )
-
-    bot.alpaca = FakeAlpaca()
 
     return bot
 

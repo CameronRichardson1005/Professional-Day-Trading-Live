@@ -1,4 +1,5 @@
 from datetime import datetime
+import importlib.util
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -8,6 +9,15 @@ from trading_bot.models import Stock
 
 
 EASTERN = ZoneInfo("America/New_York")
+
+
+def test_alpaca_network_client_module_is_removed():
+    assert (
+        importlib.util.find_spec(
+            "trading_bot.alpaca_client"
+        )
+        is None
+    )
 
 
 def test_trading_bot_has_no_alpaca_runtime_client():

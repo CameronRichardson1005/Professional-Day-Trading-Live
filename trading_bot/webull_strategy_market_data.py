@@ -148,8 +148,8 @@ class WebullStrategyMarketData:
     Read-only Webull market-data adapter for
     Manipulation and Quick Flip.
 
-    It deliberately returns Alpaca-compatible
-    normalized OHLCV dictionaries so strategy
+    It deliberately returns strategy-compatible
+    normalized OHLCV dictionaries so existing
     calculations do not need to change.
 
     No order functionality exists here.
