@@ -299,3 +299,14 @@ WEBULL_APPROVAL_STORE_FILE = Path(
         ),
     )
 )
+
+WEBULL_LIVE_ORDER_STORE_FILE = Path(
+    os.getenv(
+        "WEBULL_LIVE_ORDER_STORE_FILE",
+        str(
+            PROJECT_ROOT
+            / "runtime"
+            / "webull_live_order_intents.json"
+        ),
+    )
+)
