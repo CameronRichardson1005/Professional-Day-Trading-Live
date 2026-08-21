@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, time
+from typing import Iterable
+from zoneinfo import ZoneInfo
+
+from trading_bot.webull_paper_order_store import (
+    WebullPaperOrderRecord,
+    WebullPaperOrderStore,
+)
 
 
 class PaperLifecycleError(RuntimeError):
@@ -48,3 +55,109 @@ class CompletedBar:
             raise PaperLifecycleError("BAR_OHLC_INVALID")
         if self.low_price > min(self.open_price, self.close_price):
             raise PaperLifecycleError("BAR_OHLC_INVALID")
+
+
+@dataclass(frozen=True)
+class PaperLifecycleTransition:
+    paper_order_id: str
+    symbol: str
+    previous_status: str
+    resulting_status: str
+    outcome: str
+    changed: bool
+
+
+class WebullPaperLifecycleTracker:
+    def __init__(
+        self,
+        store: WebullPaperOrderStore,
+        time_exit_time: time = time(15, 55),
+        market_timezone: ZoneInfo = ZoneInfo("America/New_York"),
+    ) -> None:
+        self.store = store
+        self.time_exit_time = time_exit_time
+        self.market_timezone = market_timezone
+
+    def process_completed_bars(
+        self,
+        bars: Iterable[CompletedBar],
+    ) -> list[PaperLifecycleTransition]:
+        records = self.store.load()
+        transitions: list[PaperLifecycleTransition] = []
+
+        for bar in sorted(
+            bars,
+            key=lambda item: (item.ended_at, item.symbol),
+        ):
+            for record in sorted(
+                records.values(),
+                key=lambda item: item.paper_order_id,
+            ):
+                if (
+                    record.lifecycle_status != "ENTRY PENDING"
+                    or record.symbol != bar.symbol
+                ):
+                    continue
+
+                if bar.ended_at < record.submitted_at:
+                    transitions.append(
+                        self._unchanged_transition(
+                            record,
+                            "BAR_BEFORE_SUBMISSION",
+                        )
+                    )
+                elif (
+                    record.target_price is None
+                    or record.stop_price is None
+                ):
+                    transitions.append(
+                        self._unchanged_transition(
+                            record,
+                            "LIFECYCLE_PRICES_MISSING",
+                        )
+                    )
+                elif bar.low_price > record.limit_price:
+                    transitions.append(
+                        self._unchanged_transition(
+                            record,
+                            "LIMIT_NOT_REACHED",
+                        )
+                    )
+                else:
+                    opened = replace(
+                        record,
+                        lifecycle_status="OPEN",
+                        filled_at=bar.ended_at,
+                        fill_price=record.limit_price,
+                        highest_price=bar.high_price,
+                        lowest_price=bar.low_price,
+                    )
+                    records[opened.paper_order_id] = (
+                        self.store.update(opened)
+                    )
+                    transitions.append(
+                        PaperLifecycleTransition(
+                            paper_order_id=opened.paper_order_id,
+                            symbol=opened.symbol,
+                            previous_status=record.lifecycle_status,
+                            resulting_status=opened.lifecycle_status,
+                            outcome="ENTRY_FILLED",
+                            changed=True,
+                        )
+                    )
+
+        return transitions
+
+    @staticmethod
+    def _unchanged_transition(
+        record: WebullPaperOrderRecord,
+        outcome: str,
+    ) -> PaperLifecycleTransition:
+        return PaperLifecycleTransition(
+            paper_order_id=record.paper_order_id,
+            symbol=record.symbol,
+            previous_status=record.lifecycle_status,
+            resulting_status=record.lifecycle_status,
+            outcome=outcome,
+            changed=False,
+        )
