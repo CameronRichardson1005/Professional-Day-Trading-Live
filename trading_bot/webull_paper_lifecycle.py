@@ -129,8 +129,14 @@ class WebullPaperLifecycleTracker:
                         lifecycle_status="OPEN",
                         filled_at=bar.ended_at,
                         fill_price=record.limit_price,
-                        highest_price=bar.high_price,
-                        lowest_price=bar.low_price,
+                        highest_price=max(
+                            record.limit_price,
+                            bar.high_price,
+                        ),
+                        lowest_price=min(
+                            record.limit_price,
+                            bar.low_price,
+                        ),
                     )
                     records[opened.paper_order_id] = (
                         self.store.update(opened)

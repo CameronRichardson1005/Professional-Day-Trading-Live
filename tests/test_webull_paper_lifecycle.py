@@ -105,6 +105,29 @@ def test_pending_order_opens_at_requested_limit(tmp_path):
     assert persisted.closed_at is None
 
 
+def test_pending_order_gap_down_fill_includes_requested_limit_in_extrema(
+    tmp_path,
+):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    bar = completed_bar(
+        open_price=6.90,
+        high_price=6.95,
+        low_price=6.80,
+        close_price=6.85,
+    )
+
+    result = (
+        WebullPaperLifecycleTracker(store=store)
+        .process_completed_bars([bar])[0]
+    )
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert result.outcome == "ENTRY_FILLED"
+    assert persisted.fill_price == 7.00
+    assert persisted.highest_price == 7.00
+    assert persisted.lowest_price == 6.80
+
+
 def test_pending_order_ignores_bar_before_submission(tmp_path):
     store = store_with_pending_open_order(
         tmp_path,
