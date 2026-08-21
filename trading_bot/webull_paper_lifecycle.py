@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from trading_bot.webull_paper_order_store import (
     WebullPaperOrderRecord,
     WebullPaperOrderStore,
+    WebullPaperOrderStoreError,
 )
 
 
@@ -110,6 +111,13 @@ class WebullPaperLifecycleTracker:
                         record,
                         bar,
                     )
+                elif record.lifecycle_status == "CLOSED":
+                    transitions.append(
+                        self._unchanged_transition(
+                            record,
+                            "ALREADY_CLOSED",
+                        )
+                    )
 
         return transitions
 
@@ -159,7 +167,7 @@ class WebullPaperLifecycleTracker:
                     bar.low_price,
                 ),
             )
-            records[opened.paper_order_id] = self.store.update(opened)
+            records[opened.paper_order_id] = self._persist(opened)
             transitions.append(
                 PaperLifecycleTransition(
                     paper_order_id=opened.paper_order_id,
@@ -179,6 +187,12 @@ class WebullPaperLifecycleTracker:
         bar: CompletedBar,
     ) -> None:
         if record.filled_at is None or bar.ended_at <= record.filled_at:
+            transitions.append(
+                self._unchanged_transition(
+                    record,
+                    "STALE_BAR",
+                )
+            )
             return
 
         observed = replace(
@@ -215,7 +229,16 @@ class WebullPaperLifecycleTracker:
                 exit_reason="TIME EXIT",
             )
         else:
-            records[observed.paper_order_id] = self.store.update(observed)
+            if observed == record:
+                transitions.append(
+                    self._unchanged_transition(
+                        record,
+                        "NO_LIFECYCLE_CHANGE",
+                    )
+                )
+                return
+
+            records[observed.paper_order_id] = self._persist(observed)
             transitions.append(
                 PaperLifecycleTransition(
                     paper_order_id=observed.paper_order_id,
@@ -228,7 +251,7 @@ class WebullPaperLifecycleTracker:
             )
             return
 
-        records[closed.paper_order_id] = self.store.update(closed)
+        records[closed.paper_order_id] = self._persist(closed)
         transitions.append(
             PaperLifecycleTransition(
                 paper_order_id=closed.paper_order_id,
@@ -239,6 +262,17 @@ class WebullPaperLifecycleTracker:
                 changed=True,
             )
         )
+
+    def _persist(
+        self,
+        record: WebullPaperOrderRecord,
+    ) -> WebullPaperOrderRecord:
+        try:
+            return self.store.update(record)
+        except WebullPaperOrderStoreError:
+            raise PaperLifecycleError(
+                "LIFECYCLE_PERSISTENCE_FAILED"
+            ) from None
 
     @staticmethod
     def _unchanged_transition(

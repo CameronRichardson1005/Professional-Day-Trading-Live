@@ -12,6 +12,7 @@ from trading_bot.webull_paper_lifecycle import (
 from trading_bot.webull_paper_order_store import (
     WebullPaperOrderRecord,
     WebullPaperOrderStore,
+    WebullPaperOrderStoreError,
 )
 
 
@@ -27,6 +28,17 @@ def completed_bar(**changes):
     }
     values.update(changes)
     return CompletedBar(**values)
+
+
+def completed_bar_at(ended_at, **changes):
+    ended = datetime.fromisoformat(
+        f"2026-08-21T{ended_at}:00+00:00"
+    )
+    return completed_bar(
+        started_at=ended - timedelta(minutes=5),
+        ended_at=ended,
+        **changes,
+    )
 
 
 def store_with_pending_open_order(
@@ -255,6 +267,139 @@ def test_open_order_time_exits_at_completed_bar_close(tmp_path):
     assert record.exit_reason == "TIME EXIT"
     assert record.exit_price == 7.20
     assert record.closed_at == bar.ended_at
+
+
+def test_restart_and_bar_replay_are_idempotent(tmp_path):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    bars = [
+        completed_bar_at(
+            "14:05",
+            low_price=6.95,
+            high_price=7.20,
+            close_price=7.10,
+        ),
+        completed_bar_at(
+            "14:10",
+            low_price=6.90,
+            high_price=7.55,
+            close_price=7.45,
+        ),
+    ]
+
+    WebullPaperLifecycleTracker(store=store).process_completed_bars(
+        bars[:1]
+    )
+    restarted = WebullPaperLifecycleTracker(
+        store=WebullPaperOrderStore(store.path)
+    )
+    continued = restarted.process_completed_bars(bars)
+    first_bytes = store.path.read_bytes()
+    results = restarted.process_completed_bars(bars)
+
+    assert store.path.read_bytes() == first_bytes
+    assert [result.outcome for result in continued] == [
+        "STALE_BAR",
+        "TARGET",
+    ]
+    assert all(result.changed is False for result in results)
+    assert [result.outcome for result in results] == [
+        "ALREADY_CLOSED",
+        "ALREADY_CLOSED",
+    ]
+    assert (
+        WebullPaperOrderStore(store.path).load()["paper-1"].exit_reason
+        == "TARGET"
+    )
+
+
+def test_persistence_failure_raises_sanitized_lifecycle_error(tmp_path):
+    real_store = store_with_pending_open_order(
+        tmp_path,
+        limit_price=7.00,
+    )
+
+    class FailingUpdateStore:
+        def load(self):
+            return real_store.load()
+
+        def update(self, record):
+            raise WebullPaperOrderStoreError("write failed")
+
+    with pytest.raises(
+        PaperLifecycleError,
+        match="^LIFECYCLE_PERSISTENCE_FAILED$",
+    ):
+        WebullPaperLifecycleTracker(
+            store=FailingUpdateStore()
+        ).process_completed_bars([
+            completed_bar(low_price=6.95)
+        ])
+
+    assert (
+        WebullPaperOrderStore(real_store.path)
+        .load()["paper-1"]
+        .lifecycle_status
+        == "ENTRY PENDING"
+    )
+
+
+def test_open_order_skips_unchanged_extrema_without_persisting(tmp_path):
+    store = store_with_open_order(tmp_path, fill_price=7.00)
+    tracker = WebullPaperLifecycleTracker(store=store)
+    tracker.process_completed_bars([
+        completed_bar(
+            started_at=datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+            ended_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+            high_price=7.20,
+            low_price=6.90,
+        )
+    ])
+    before = store.path.read_bytes()
+
+    result = tracker.process_completed_bars([
+        completed_bar(
+            started_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+            ended_at=datetime(2026, 8, 21, 14, 15, tzinfo=UTC),
+            high_price=7.10,
+            low_price=6.95,
+        )
+    ])[0]
+
+    assert result.outcome == "NO_LIFECYCLE_CHANGE"
+    assert result.changed is False
+    assert store.path.read_bytes() == before
+
+
+def test_orders_with_missing_prices_do_not_block_other_orders(tmp_path):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    first = store.load()["paper-1"]
+    store.update(
+        replace(first, target_price=None, stop_price=None)
+    )
+    store.add(
+        replace(
+            first,
+            paper_order_id="paper-2",
+            approval_reference="approval-2",
+            idempotency_key="key-2",
+        )
+    )
+
+    results = WebullPaperLifecycleTracker(
+        store=store
+    ).process_completed_bars([
+        completed_bar(low_price=6.95)
+    ])
+
+    assert [
+        (result.paper_order_id, result.outcome)
+        for result in results
+    ] == [
+        ("paper-1", "LIFECYCLE_PRICES_MISSING"),
+        ("paper-2", "ENTRY_FILLED"),
+    ]
+    assert store.load()["paper-1"].lifecycle_status == "ENTRY PENDING"
+    assert store.load()["paper-2"].lifecycle_status == "OPEN"
 
 
 @pytest.mark.parametrize(
