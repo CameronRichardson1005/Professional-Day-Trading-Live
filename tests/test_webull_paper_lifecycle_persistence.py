@@ -1,9 +1,12 @@
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from trading_bot.webull_paper_order_store import (
     WebullPaperOrderRecord,
     WebullPaperOrderStore,
+    WebullPaperOrderStoreError,
 )
 
 
@@ -48,6 +51,42 @@ def test_lifecycle_prices_survive_restart(tmp_path):
     assert record.lifecycle_status == "ENTRY PENDING"
 
 
+def test_observation_watermark_survives_restart(tmp_path):
+    path = tmp_path / "paper-orders.json"
+    store = WebullPaperOrderStore(path)
+    filled_at = datetime(2026, 8, 21, 14, 5, tzinfo=UTC)
+    watermark = datetime(2026, 8, 21, 14, 10, tzinfo=UTC)
+
+    store.add(
+        WebullPaperOrderRecord(
+            paper_order_id="paper-1",
+            approval_reference="approval-1",
+            idempotency_key="idem-1",
+            symbol="OPEN",
+            side="BUY",
+            quantity=10,
+            limit_price=7.00,
+            proposed_exposure=70.00,
+            status="PAPER SUBMITTED",
+            created_at=filled_at,
+            submitted_at=filled_at,
+            safety_reason="APPROVED",
+            target_price=7.50,
+            stop_price=6.75,
+            lifecycle_status="OPEN",
+            filled_at=filled_at,
+            fill_price=7.00,
+            highest_price=7.20,
+            lowest_price=6.95,
+            last_observed_bar_end=watermark,
+        )
+    )
+
+    record = WebullPaperOrderStore(path).load()["paper-1"]
+
+    assert record.last_observed_bar_end == watermark
+
+
 def test_legacy_paper_order_loads_as_entry_pending(
     tmp_path,
 ):
@@ -81,6 +120,59 @@ def test_legacy_paper_order_loads_as_entry_pending(
     assert record.target_price is None
     assert record.stop_price is None
     assert record.lifecycle_status == "ENTRY PENDING"
+    assert record.last_observed_bar_end is None
+
+
+@pytest.mark.parametrize(
+    ("watermark", "message"),
+    [
+        (
+            datetime(2026, 8, 21, 14, 4, tzinfo=UTC),
+            "last_observed_bar_end cannot precede filled_at",
+        ),
+        (
+            datetime(2026, 8, 21, 14, 10),
+            "timezone-aware",
+        ),
+    ],
+)
+def test_store_rejects_invalid_observation_watermark(
+    tmp_path,
+    watermark,
+    message,
+):
+    path = tmp_path / "paper-orders.json"
+    store = WebullPaperOrderStore(path)
+    filled_at = datetime(2026, 8, 21, 14, 5, tzinfo=UTC)
+
+    with pytest.raises(
+        WebullPaperOrderStoreError,
+        match=message,
+    ):
+        store.add(
+            WebullPaperOrderRecord(
+                paper_order_id="paper-1",
+                approval_reference="approval-1",
+                idempotency_key="idem-1",
+                symbol="OPEN",
+                side="BUY",
+                quantity=10,
+                limit_price=7.00,
+                proposed_exposure=70.00,
+                status="PAPER SUBMITTED",
+                created_at=filled_at,
+                submitted_at=filled_at,
+                safety_reason="APPROVED",
+                target_price=7.50,
+                stop_price=6.75,
+                lifecycle_status="OPEN",
+                filled_at=filled_at,
+                fill_price=7.00,
+                highest_price=7.00,
+                lowest_price=7.00,
+                last_observed_bar_end=watermark,
+            )
+        )
 
 
 def test_serialized_lifecycle_contains_no_secrets(

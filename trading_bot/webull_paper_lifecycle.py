@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
@@ -40,6 +40,17 @@ class CompletedBar:
             or self.ended_at.utcoffset() is None
         ):
             raise PaperLifecycleError("BAR_TIMEZONE_REQUIRED")
+
+        object.__setattr__(
+            self,
+            "started_at",
+            self.started_at.astimezone(UTC),
+        )
+        object.__setattr__(
+            self,
+            "ended_at",
+            self.ended_at.astimezone(UTC),
+        )
         if self.ended_at <= self.started_at:
             raise PaperLifecycleError("BAR_TIME_RANGE_INVALID")
 
@@ -83,7 +94,12 @@ class WebullPaperLifecycleTracker:
         self,
         bars: Iterable[CompletedBar],
     ) -> list[PaperLifecycleTransition]:
-        records = self.store.load()
+        try:
+            records = self.store.load()
+        except WebullPaperOrderStoreError:
+            raise PaperLifecycleError(
+                "LIFECYCLE_STORE_UNAVAILABLE"
+            ) from None
         transitions: list[PaperLifecycleTransition] = []
 
         for bar in sorted(
@@ -166,6 +182,7 @@ class WebullPaperLifecycleTracker:
                     record.limit_price,
                     bar.low_price,
                 ),
+                last_observed_bar_end=bar.ended_at,
             )
             records[opened.paper_order_id] = self._persist(opened)
             transitions.append(
@@ -186,7 +203,16 @@ class WebullPaperLifecycleTracker:
         record: WebullPaperOrderRecord,
         bar: CompletedBar,
     ) -> None:
-        if record.filled_at is None or bar.ended_at <= record.filled_at:
+        watermark = (
+            record.last_observed_bar_end
+            if record.last_observed_bar_end is not None
+            else record.filled_at
+        )
+        if (
+            watermark is None
+            or bar.ended_at <= watermark
+            or bar.started_at < watermark
+        ):
             transitions.append(
                 self._unchanged_transition(
                     record,
@@ -195,10 +221,23 @@ class WebullPaperLifecycleTracker:
             )
             return
 
+        normalized_highest = round(
+            max(record.highest_price, bar.high_price),
+            4,
+        )
+        normalized_lowest = round(
+            min(record.lowest_price, bar.low_price),
+            4,
+        )
+        extrema_changed = (
+            normalized_highest != record.highest_price
+            or normalized_lowest != record.lowest_price
+        )
         observed = replace(
             record,
-            highest_price=max(record.highest_price, bar.high_price),
-            lowest_price=min(record.lowest_price, bar.low_price),
+            highest_price=normalized_highest,
+            lowest_price=normalized_lowest,
+            last_observed_bar_end=bar.ended_at,
         )
 
         if bar.low_price <= record.stop_price:
@@ -229,15 +268,6 @@ class WebullPaperLifecycleTracker:
                 exit_reason="TIME EXIT",
             )
         else:
-            if observed == record:
-                transitions.append(
-                    self._unchanged_transition(
-                        record,
-                        "NO_LIFECYCLE_CHANGE",
-                    )
-                )
-                return
-
             records[observed.paper_order_id] = self._persist(observed)
             transitions.append(
                 PaperLifecycleTransition(
@@ -245,7 +275,11 @@ class WebullPaperLifecycleTracker:
                     symbol=observed.symbol,
                     previous_status=record.lifecycle_status,
                     resulting_status=observed.lifecycle_status,
-                    outcome="OPEN_METRICS_UPDATED",
+                    outcome=(
+                        "OPEN_METRICS_UPDATED"
+                        if extrema_changed
+                        else "OPEN_OBSERVATION_RECORDED"
+                    ),
                     changed=True,
                 )
             )

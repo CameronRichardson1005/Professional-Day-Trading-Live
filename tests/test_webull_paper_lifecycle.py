@@ -108,6 +108,20 @@ def test_completed_bar_normalizes_symbol_and_prices():
     assert bar.open_price == 7.0
 
 
+def test_completed_bar_normalizes_aware_timestamps_to_utc():
+    new_york = ZoneInfo("America/New_York")
+
+    bar = completed_bar(
+        started_at=datetime(2026, 8, 21, 10, 0, tzinfo=new_york),
+        ended_at=datetime(2026, 8, 21, 10, 5, tzinfo=new_york),
+    )
+
+    assert bar.started_at == datetime(2026, 8, 21, 14, 0, tzinfo=UTC)
+    assert bar.ended_at == datetime(2026, 8, 21, 14, 5, tzinfo=UTC)
+    assert bar.started_at.tzinfo is UTC
+    assert bar.ended_at.tzinfo is UTC
+
+
 def test_pending_order_stays_pending_when_limit_is_not_touched(tmp_path):
     store = store_with_pending_open_order(tmp_path, limit_price=7.00)
     tracker = WebullPaperLifecycleTracker(store=store)
@@ -163,6 +177,26 @@ def test_pending_order_gap_down_fill_includes_requested_limit_in_extrema(
     assert persisted.fill_price == 7.00
     assert persisted.highest_price == 7.00
     assert persisted.lowest_price == 6.80
+
+
+def test_entry_bar_touching_target_and_stop_only_opens_order(tmp_path):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    bar = completed_bar(
+        high_price=7.55,
+        low_price=6.70,
+        close_price=7.10,
+    )
+
+    result = WebullPaperLifecycleTracker(store=store).process_completed_bars([
+        bar
+    ])[0]
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert result.outcome == "ENTRY_FILLED"
+    assert persisted.lifecycle_status == "OPEN"
+    assert persisted.last_observed_bar_end == bar.ended_at
+    assert persisted.closed_at is None
+    assert persisted.exit_price is None
 
 
 def test_pending_order_ignores_bar_before_submission(tmp_path):
@@ -312,6 +346,87 @@ def test_restart_and_bar_replay_are_idempotent(tmp_path):
     )
 
 
+def test_open_order_rejects_successor_overlapping_entry_bar(tmp_path):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    entry_bar = completed_bar_at("14:05", low_price=6.95)
+    overlapping_target_bar = completed_bar(
+        started_at=datetime(2026, 8, 21, 14, 4, tzinfo=UTC),
+        ended_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+        high_price=7.55,
+        low_price=6.90,
+        close_price=7.45,
+    )
+    tracker = WebullPaperLifecycleTracker(store=store)
+    tracker.process_completed_bars([entry_bar])
+    before = store.path.read_bytes()
+
+    result = tracker.process_completed_bars([overlapping_target_bar])[0]
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert result.outcome == "STALE_BAR"
+    assert result.changed is False
+    assert persisted.lifecycle_status == "OPEN"
+    assert persisted.last_observed_bar_end == entry_bar.ended_at
+    assert store.path.read_bytes() == before
+
+
+def test_restart_rejects_bar_older_than_persisted_watermark(tmp_path):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    tracker = WebullPaperLifecycleTracker(store=store)
+    tracker.process_completed_bars([
+        completed_bar_at("14:05", low_price=6.95),
+        completed_bar_at(
+            "14:15",
+            high_price=7.30,
+            low_price=6.90,
+            close_price=7.10,
+        ),
+    ])
+    before = store.path.read_bytes()
+
+    result = WebullPaperLifecycleTracker(
+        store=WebullPaperOrderStore(store.path)
+    ).process_completed_bars([
+        completed_bar_at(
+            "14:10",
+            high_price=7.55,
+            low_price=6.70,
+            close_price=7.20,
+        )
+    ])[0]
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert result.outcome == "STALE_BAR"
+    assert result.changed is False
+    assert persisted.lifecycle_status == "OPEN"
+    assert persisted.highest_price == 7.30
+    assert persisted.lowest_price == 6.90
+    assert persisted.last_observed_bar_end == datetime(
+        2026, 8, 21, 14, 15, tzinfo=UTC
+    )
+    assert store.path.read_bytes() == before
+
+
+def test_replaying_watermarked_open_bar_does_not_persist(tmp_path):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    entry_bar = completed_bar_at("14:05", low_price=6.95)
+    observation = completed_bar_at(
+        "14:10",
+        high_price=7.30,
+        low_price=6.90,
+        close_price=7.10,
+    )
+    tracker = WebullPaperLifecycleTracker(store=store)
+    tracker.process_completed_bars([entry_bar, observation])
+    before = store.path.read_bytes()
+
+    result = tracker.process_completed_bars([observation])[0]
+
+    assert result.outcome == "STALE_BAR"
+    assert result.changed is False
+    assert store.path.read_bytes() == before
+
+
 def test_persistence_failure_raises_sanitized_lifecycle_error(tmp_path):
     real_store = store_with_pending_open_order(
         tmp_path,
@@ -343,7 +458,23 @@ def test_persistence_failure_raises_sanitized_lifecycle_error(tmp_path):
     )
 
 
-def test_open_order_skips_unchanged_extrema_without_persisting(tmp_path):
+def test_initial_store_failure_raises_sanitized_lifecycle_error(tmp_path):
+    path = tmp_path / "private-account-id-paper-orders.json"
+    path.write_text("{corrupt secret details", encoding="utf-8")
+
+    with pytest.raises(
+        PaperLifecycleError,
+        match="^LIFECYCLE_STORE_UNAVAILABLE$",
+    ) as error:
+        WebullPaperLifecycleTracker(
+            store=WebullPaperOrderStore(path)
+        ).process_completed_bars([completed_bar()])
+
+    assert str(path) not in str(error.value)
+    assert "corrupt" not in str(error.value).lower()
+
+
+def test_open_order_records_watermark_without_extrema_change(tmp_path):
     store = store_with_open_order(tmp_path, fill_price=7.00)
     tracker = WebullPaperLifecycleTracker(store=store)
     tracker.process_completed_bars([
@@ -354,8 +485,6 @@ def test_open_order_skips_unchanged_extrema_without_persisting(tmp_path):
             low_price=6.90,
         )
     ])
-    before = store.path.read_bytes()
-
     result = tracker.process_completed_bars([
         completed_bar(
             started_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
@@ -364,10 +493,39 @@ def test_open_order_skips_unchanged_extrema_without_persisting(tmp_path):
             low_price=6.95,
         )
     ])[0]
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
 
-    assert result.outcome == "NO_LIFECYCLE_CHANGE"
-    assert result.changed is False
-    assert store.path.read_bytes() == before
+    assert result.outcome == "OPEN_OBSERVATION_RECORDED"
+    assert result.changed is True
+    assert persisted.highest_price == 7.20
+    assert persisted.lowest_price == 6.90
+    assert persisted.last_observed_bar_end == datetime(
+        2026, 8, 21, 14, 15, tzinfo=UTC
+    )
+
+
+def test_sub_four_decimal_extrema_replay_does_not_repeat_write(tmp_path):
+    store = store_with_open_order(tmp_path, fill_price=7.00)
+    observation = completed_bar(
+        started_at=datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+        ended_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+        open_price=7.0,
+        high_price=7.00004,
+        low_price=7.0,
+        close_price=7.0,
+    )
+    tracker = WebullPaperLifecycleTracker(store=store)
+
+    tracker.process_completed_bars([observation])
+    first_bytes = store.path.read_bytes()
+    replay = tracker.process_completed_bars([observation])[0]
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert persisted.highest_price == 7.0
+    assert persisted.last_observed_bar_end == observation.ended_at
+    assert replay.outcome == "STALE_BAR"
+    assert replay.changed is False
+    assert store.path.read_bytes() == first_bytes
 
 
 def test_orders_with_missing_prices_do_not_block_other_orders(tmp_path):

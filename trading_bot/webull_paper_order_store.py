@@ -57,6 +57,10 @@ class WebullPaperOrderRecord:
     realized_pnl: float | None = None
     return_pct: float | None = None
 
+    # End time of the latest completed bar durably applied by
+    # the local lifecycle tracker. Legacy records omit it.
+    last_observed_bar_end: datetime | None = None
+
 
 class WebullPaperOrderStore:
     """
@@ -373,6 +377,12 @@ class WebullPaperOrderStore:
             else record.closed_at.astimezone(UTC)
         )
 
+        last_observed_bar_end = (
+            None
+            if record.last_observed_bar_end is None
+            else record.last_observed_bar_end.astimezone(UTC)
+        )
+
         if filled_at is not None:
             WebullPaperOrderStore._format_datetime(
                 filled_at
@@ -394,6 +404,29 @@ class WebullPaperOrderStore:
             ):
                 raise WebullPaperOrderStoreError(
                     "closed_at cannot precede filled_at."
+                )
+
+        if last_observed_bar_end is not None:
+            WebullPaperOrderStore._format_datetime(
+                record.last_observed_bar_end
+            )
+
+            if filled_at is None:
+                raise WebullPaperOrderStoreError(
+                    "last_observed_bar_end requires filled_at."
+                )
+
+            if last_observed_bar_end < filled_at:
+                raise WebullPaperOrderStoreError(
+                    "last_observed_bar_end cannot precede filled_at."
+                )
+
+            if (
+                closed_at is not None
+                and last_observed_bar_end > closed_at
+            ):
+                raise WebullPaperOrderStoreError(
+                    "last_observed_bar_end cannot follow closed_at."
                 )
 
         lifecycle_values = (
@@ -691,6 +724,7 @@ class WebullPaperOrderStore:
             fill_price=fill_price,
             highest_price=highest_price,
             lowest_price=lowest_price,
+            last_observed_bar_end=last_observed_bar_end,
             mfe_pct=mfe_pct,
             mae_pct=mae_pct,
             closed_at=closed_at,
@@ -737,6 +771,13 @@ class WebullPaperOrderStore:
                 )
             )
 
+        if validated.last_observed_bar_end is not None:
+            payload["last_observed_bar_end"] = (
+                WebullPaperOrderStore._format_datetime(
+                    validated.last_observed_bar_end
+                )
+            )
+
         return payload
 
     @staticmethod
@@ -777,6 +818,7 @@ class WebullPaperOrderStore:
             "fill_price",
             "highest_price",
             "lowest_price",
+            "last_observed_bar_end",
             "mfe_pct",
             "mae_pct",
             "closed_at",
@@ -907,6 +949,13 @@ class WebullPaperOrderStore:
             ),
             lowest_price=optional_float(
                 "lowest_price"
+            ),
+            last_observed_bar_end=(
+                WebullPaperOrderStore
+                ._parse_optional_datetime(
+                    payload.get("last_observed_bar_end"),
+                    field_name="last_observed_bar_end",
+                )
             ),
             mfe_pct=optional_float("mfe_pct"),
             mae_pct=optional_float("mae_pct"),

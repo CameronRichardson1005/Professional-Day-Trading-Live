@@ -102,6 +102,9 @@ def test_local_paper_lifecycle_is_restart_safe_redacted_and_safe(
             approval_token=ticket.approval_token,
         )
 
+    submitted_ledger = WebullPaperOrderStore(paper_path).load()
+    assert list(submitted_ledger) == ["paper-order-1"]
+
     entry_bar = CompletedBar(
         symbol="OPEN",
         started_at=datetime(2026, 8, 21, 14, 0, tzinfo=UTC),
@@ -137,30 +140,57 @@ def test_local_paper_lifecycle_is_restart_safe_redacted_and_safe(
     )
     tracker.process_completed_bars([target_bar])
 
-    closed = WebullPaperOrderStore(paper_path).load()["paper-order-1"]
+    closed_ledger = WebullPaperOrderStore(paper_path).load()
+    assert list(closed_ledger) == ["paper-order-1"]
+    closed = closed_ledger["paper-order-1"]
     assert closed.lifecycle_status == "CLOSED"
     assert closed.exit_reason == "TARGET"
+    assert closed.exit_price == 7.50
+    assert closed.closed_at == target_bar.ended_at
+    assert closed.mfe_pct == 7.142857
+    assert closed.mae_pct == -0.714286
     assert closed.realized_pnl == 5.00
+    assert closed.return_pct == 7.142857
 
     report = build_webull_paper_daily_performance(
         date_str="2026-08-21",
-        records=[closed],
+        records=list(closed_ledger.values()),
     )
     assert report.orders_approved == 1
+    assert report.trades_entered == 1
+    assert report.open_trades == 0
     assert report.closed_trades == 1
+    assert report.target_exits == 1
+    assert report.stop_exits == 0
+    assert report.time_exits == 0
+    assert report.profitable_trades == 1
+    assert report.losing_trades == 0
+    assert report.breakeven_trades == 0
     assert report.realized_pnl == 5.00
+    assert report.average_return_pct == 7.142857
 
     before_replay = paper_path.read_bytes()
     tracker.process_completed_bars([entry_bar, target_bar])
     assert paper_path.read_bytes() == before_replay
 
     for path in (preview_path, paper_path):
-        serialized = path.read_text(encoding="utf-8").lower()
-        assert "approval_token" not in serialized
-        assert ticket.approval_token.lower() not in serialized
-        assert "app_secret" not in serialized
-        assert "account_id" not in serialized
-        assert "raw_response" not in serialized
+        serialized = "".join(
+            character.lower()
+            for character in path.read_text(encoding="utf-8")
+            if character.isalnum()
+        )
+        for forbidden in (
+            "token",
+            "appsecret",
+            "accountid",
+            "rawresponse",
+            "".join(
+                character.lower()
+                for character in ticket.approval_token
+                if character.isalnum()
+            ),
+        ):
+            assert forbidden not in serialized
 
     assert WEBULL_ORDER_SUBMISSION_ENABLED is False
     assert WEBULL_TRADING_KILL_SWITCH is True
