@@ -81,3 +81,26 @@ No functional concerns. The brief's relative interpreter path
 were run with the required absolute interpreter path instead. Sandboxed pytest
 cannot write its local cache and produces a cache-only warning, so the final
 test runs used normal worktree cache access and completed with zero warnings.
+
+## Fix Round 1
+
+Strengthened the readiness characterization to make the durable lifecycle
+transition observable. The test now processes the entry bar separately, reloads
+through a newly instantiated `WebullPaperOrderStore`, and asserts `OPEN`, fill
+price `$7.00`, entry-bar fill time, high `$7.20`, and low `$6.95`. A new tracker
+backed by a newly instantiated store then processes the target bar before the
+test reloads and asserts `CLOSED`.
+
+The added assertions passed immediately, so this was a characterization
+strengthening rather than a demonstrated production defect. No production file
+changed.
+
+Exact commands and results:
+
+```
+/Users/cameronrichardson/PycharmProjects/PythonProjects/bin/python -m pytest tests/test_webull_paper_lifecycle_readiness.py -q
+1 passed in 0.18s
+
+/Users/cameronrichardson/PycharmProjects/PythonProjects/bin/python -m pytest tests/test_webull_paper_lifecycle.py tests/test_webull_paper_lifecycle_readiness.py tests/test_webull_paper_order_service.py tests/test_webull_paper_lifecycle_persistence.py tests/test_webull_paper_performance.py tests/test_webull_integrated_paper_approval.py tests/test_production_workflow.py -q
+64 passed in 0.52s
+```

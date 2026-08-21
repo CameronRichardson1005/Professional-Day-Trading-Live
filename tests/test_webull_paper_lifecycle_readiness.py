@@ -123,7 +123,19 @@ def test_local_paper_lifecycle_is_restart_safe_redacted_and_safe(
     tracker = WebullPaperLifecycleTracker(
         store=WebullPaperOrderStore(paper_path)
     )
-    tracker.process_completed_bars([entry_bar, target_bar])
+    tracker.process_completed_bars([entry_bar])
+
+    opened = WebullPaperOrderStore(paper_path).load()["paper-order-1"]
+    assert opened.lifecycle_status == "OPEN"
+    assert opened.fill_price == 7.00
+    assert opened.filled_at == entry_bar.ended_at
+    assert opened.highest_price == 7.20
+    assert opened.lowest_price == 6.95
+
+    tracker = WebullPaperLifecycleTracker(
+        store=WebullPaperOrderStore(paper_path)
+    )
+    tracker.process_completed_bars([target_bar])
 
     closed = WebullPaperOrderStore(paper_path).load()["paper-order-1"]
     assert closed.lifecycle_status == "CLOSED"
