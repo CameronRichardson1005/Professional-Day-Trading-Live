@@ -93,66 +93,152 @@ class WebullPaperLifecycleTracker:
                 records.values(),
                 key=lambda item: item.paper_order_id,
             ):
-                if (
-                    record.lifecycle_status != "ENTRY PENDING"
-                    or record.symbol != bar.symbol
-                ):
+                if record.symbol != bar.symbol:
                     continue
 
-                if bar.ended_at < record.submitted_at:
-                    transitions.append(
-                        self._unchanged_transition(
-                            record,
-                            "BAR_BEFORE_SUBMISSION",
-                        )
-                    )
-                elif (
-                    record.target_price is None
-                    or record.stop_price is None
-                ):
-                    transitions.append(
-                        self._unchanged_transition(
-                            record,
-                            "LIFECYCLE_PRICES_MISSING",
-                        )
-                    )
-                elif bar.low_price > record.limit_price:
-                    transitions.append(
-                        self._unchanged_transition(
-                            record,
-                            "LIMIT_NOT_REACHED",
-                        )
-                    )
-                else:
-                    opened = replace(
+                if record.lifecycle_status == "ENTRY PENDING":
+                    self._process_pending_record(
+                        records,
+                        transitions,
                         record,
-                        lifecycle_status="OPEN",
-                        filled_at=bar.ended_at,
-                        fill_price=record.limit_price,
-                        highest_price=max(
-                            record.limit_price,
-                            bar.high_price,
-                        ),
-                        lowest_price=min(
-                            record.limit_price,
-                            bar.low_price,
-                        ),
+                        bar,
                     )
-                    records[opened.paper_order_id] = (
-                        self.store.update(opened)
-                    )
-                    transitions.append(
-                        PaperLifecycleTransition(
-                            paper_order_id=opened.paper_order_id,
-                            symbol=opened.symbol,
-                            previous_status=record.lifecycle_status,
-                            resulting_status=opened.lifecycle_status,
-                            outcome="ENTRY_FILLED",
-                            changed=True,
-                        )
+                elif record.lifecycle_status == "OPEN":
+                    self._process_open_record(
+                        records,
+                        transitions,
+                        record,
+                        bar,
                     )
 
         return transitions
+
+    def _process_pending_record(
+        self,
+        records: dict[str, WebullPaperOrderRecord],
+        transitions: list[PaperLifecycleTransition],
+        record: WebullPaperOrderRecord,
+        bar: CompletedBar,
+    ) -> None:
+        if bar.ended_at < record.submitted_at:
+            transitions.append(
+                self._unchanged_transition(
+                    record,
+                    "BAR_BEFORE_SUBMISSION",
+                )
+            )
+        elif (
+            record.target_price is None
+            or record.stop_price is None
+        ):
+            transitions.append(
+                self._unchanged_transition(
+                    record,
+                    "LIFECYCLE_PRICES_MISSING",
+                )
+            )
+        elif bar.low_price > record.limit_price:
+            transitions.append(
+                self._unchanged_transition(
+                    record,
+                    "LIMIT_NOT_REACHED",
+                )
+            )
+        else:
+            opened = replace(
+                record,
+                lifecycle_status="OPEN",
+                filled_at=bar.ended_at,
+                fill_price=record.limit_price,
+                highest_price=max(
+                    record.limit_price,
+                    bar.high_price,
+                ),
+                lowest_price=min(
+                    record.limit_price,
+                    bar.low_price,
+                ),
+            )
+            records[opened.paper_order_id] = self.store.update(opened)
+            transitions.append(
+                PaperLifecycleTransition(
+                    paper_order_id=opened.paper_order_id,
+                    symbol=opened.symbol,
+                    previous_status=record.lifecycle_status,
+                    resulting_status=opened.lifecycle_status,
+                    outcome="ENTRY_FILLED",
+                    changed=True,
+                )
+            )
+
+    def _process_open_record(
+        self,
+        records: dict[str, WebullPaperOrderRecord],
+        transitions: list[PaperLifecycleTransition],
+        record: WebullPaperOrderRecord,
+        bar: CompletedBar,
+    ) -> None:
+        if record.filled_at is None or bar.ended_at <= record.filled_at:
+            return
+
+        observed = replace(
+            record,
+            highest_price=max(record.highest_price, bar.high_price),
+            lowest_price=min(record.lowest_price, bar.low_price),
+        )
+
+        if bar.low_price <= record.stop_price:
+            closed = replace(
+                observed,
+                lifecycle_status="CLOSED",
+                closed_at=bar.ended_at,
+                exit_price=record.stop_price,
+                exit_reason="STOP",
+            )
+        elif bar.high_price >= record.target_price:
+            closed = replace(
+                observed,
+                lifecycle_status="CLOSED",
+                closed_at=bar.ended_at,
+                exit_price=record.target_price,
+                exit_reason="TARGET",
+            )
+        elif (
+            bar.ended_at.astimezone(self.market_timezone).time()
+            == self.time_exit_time
+        ):
+            closed = replace(
+                observed,
+                lifecycle_status="CLOSED",
+                closed_at=bar.ended_at,
+                exit_price=bar.close_price,
+                exit_reason="TIME EXIT",
+            )
+        else:
+            records[observed.paper_order_id] = self.store.update(observed)
+            transitions.append(
+                PaperLifecycleTransition(
+                    paper_order_id=observed.paper_order_id,
+                    symbol=observed.symbol,
+                    previous_status=record.lifecycle_status,
+                    resulting_status=observed.lifecycle_status,
+                    outcome="OPEN_METRICS_UPDATED",
+                    changed=True,
+                )
+            )
+            return
+
+        records[closed.paper_order_id] = self.store.update(closed)
+        transitions.append(
+            PaperLifecycleTransition(
+                paper_order_id=closed.paper_order_id,
+                symbol=closed.symbol,
+                previous_status=record.lifecycle_status,
+                resulting_status=closed.lifecycle_status,
+                outcome=closed.exit_reason,
+                changed=True,
+            )
+        )
 
     @staticmethod
     def _unchanged_transition(

@@ -1,4 +1,6 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -51,6 +53,29 @@ def store_with_pending_open_order(
             safety_reason="TEST",
             target_price=target_price,
             stop_price=stop_price,
+        )
+    )
+    return store
+
+
+def store_with_open_order(
+    tmp_path,
+    fill_price,
+    filled_at=datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+):
+    store = store_with_pending_open_order(
+        tmp_path,
+        limit_price=fill_price,
+    )
+    pending = store.load()["paper-1"]
+    store.update(
+        replace(
+            pending,
+            lifecycle_status="OPEN",
+            filled_at=filled_at,
+            fill_price=fill_price,
+            highest_price=fill_price,
+            lowest_price=fill_price,
         )
     )
     return store
@@ -161,6 +186,75 @@ def test_pending_order_without_lifecycle_prices_is_unchanged(tmp_path):
     assert result.outcome == "LIFECYCLE_PRICES_MISSING"
     assert result.changed is False
     assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("high_price", "low_price", "expected_reason", "expected_exit"),
+    [
+        (7.55, 6.70, "STOP", 6.75),
+        (7.55, 6.90, "TARGET", 7.50),
+    ],
+)
+def test_open_order_closes_at_conservative_level(
+    tmp_path, high_price, low_price, expected_reason, expected_exit
+):
+    store = store_with_open_order(tmp_path, fill_price=7.00)
+    bar = completed_bar(
+        started_at=datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+        ended_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+        high_price=high_price,
+        low_price=low_price,
+        close_price=7.20,
+    )
+
+    WebullPaperLifecycleTracker(store=store).process_completed_bars([bar])
+    record = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert record.lifecycle_status == "CLOSED"
+    assert record.exit_reason == expected_reason
+    assert record.exit_price == expected_exit
+
+
+def test_closed_order_persists_excursion_and_performance_metrics(tmp_path):
+    store = store_with_open_order(tmp_path, fill_price=7.00)
+    WebullPaperLifecycleTracker(store=store).process_completed_bars([
+        completed_bar(
+            started_at=datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+            ended_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+            high_price=7.55,
+            low_price=6.70,
+            close_price=7.20,
+        )
+    ])
+
+    record = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert record.highest_price == 7.55
+    assert record.lowest_price == 6.70
+    assert record.mfe_pct == round((7.55 - 7.00) / 7.00 * 100, 6)
+    assert record.mae_pct == round((6.70 - 7.00) / 7.00 * 100, 6)
+    assert record.realized_pnl == -2.50
+    assert record.return_pct == round((6.75 - 7.00) / 7.00 * 100, 6)
+
+
+def test_open_order_time_exits_at_completed_bar_close(tmp_path):
+    new_york = ZoneInfo("America/New_York")
+    store = store_with_open_order(tmp_path, fill_price=7.00)
+    bar = completed_bar(
+        started_at=datetime(2026, 8, 21, 15, 50, tzinfo=new_york),
+        ended_at=datetime(2026, 8, 21, 15, 55, tzinfo=new_york),
+        high_price=7.40,
+        low_price=6.90,
+        close_price=7.20,
+    )
+
+    WebullPaperLifecycleTracker(store=store).process_completed_bars([bar])
+    record = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert record.lifecycle_status == "CLOSED"
+    assert record.exit_reason == "TIME EXIT"
+    assert record.exit_price == 7.20
+    assert record.closed_at == bar.ended_at
 
 
 @pytest.mark.parametrize(
