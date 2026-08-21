@@ -529,3 +529,90 @@ def test_live_equal_weight_rebalances_unbuyable_whole_share_budgets(
         service.committed_policy_decision_reason
         == "EQUAL_WEIGHT_PORTFOLIO"
     )
+
+
+def test_live_equal_weight_reports_every_unaffordable_invest_signal(
+    monkeypatch,
+):
+    """A zero-preview live batch must explain every skipped signal."""
+    from types import SimpleNamespace
+
+    import trading_bot.webull_preview_service as module
+
+    stocks = {
+        symbol: invest_stock(
+            symbol,
+            limit_buy=limit_buy,
+            trading_stop=limit_buy - 1.0,
+        )
+        for symbol, limit_buy in {
+            "OPEN": 7.00,
+            "PLTR": 170.00,
+            "MU": 140.00,
+        }.items()
+    }
+
+    def fake_live_plan(
+        *,
+        stocks,
+        trading_date,
+        deployable_pool,
+    ):
+        return SimpleNamespace(
+            decision_reason="EQUAL_WEIGHT_PORTFOLIO",
+            allocations=tuple(
+                SimpleNamespace(
+                    symbol=symbol,
+                    recommended_allocation=1.80,
+                    allocation_weight=round(1 / 3, 6),
+                    score=1.0,
+                )
+                for symbol in stocks
+            ),
+        )
+
+    monkeypatch.setattr(
+        module,
+        "build_live_manipulation_allocation_plan",
+        fake_live_plan,
+    )
+
+    service = WebullPreviewService(
+        client=FakePreviewClient(),
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=6.00)
+        ),
+    )
+
+    with (
+        patch(
+            "trading_bot.webull_preview_service."
+            "WEBULL_PREVIEW_ENABLED",
+            True,
+        ),
+        patch(
+            "trading_bot.webull_preview_service."
+            "WEBULL_CAPITAL_DEPLOYMENT_FRACTION",
+            0.90,
+        ),
+    ):
+        results = service.prepare_previews(
+            stocks,
+            trading_date="2026-08-21",
+        )
+
+    assert [result["symbol"] for result in results] == [
+        "OPEN",
+        "PLTR",
+        "MU",
+    ]
+    assert {
+        result["reason"]
+        for result in results
+    } == {"WHOLE_SHARE_UNAFFORDABLE"}
+    assert all(
+        result["status"] == "PREVIEW FAILED"
+        for result in results
+    )
+    assert results[0]["deployablePool"] == 5.40
+    assert results[0]["requiredOneShareCost"] == 7.00

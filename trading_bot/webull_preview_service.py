@@ -70,11 +70,13 @@ class WebullPreviewService:
         error: str,
         *,
         reason: str = "PREVIEW_FAILED",
+        diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         failure = {
             "status": "PREVIEW FAILED",
             "submitted": False,
             "symbol": stock.symbol,
+            "reason": reason,
             "safetyAllowed": False,
             "safetyReason": reason,
             "manualApprovalRequired": (
@@ -83,6 +85,9 @@ class WebullPreviewService:
             "manualApprovalGranted": False,
             "error": error,
         }
+
+        if diagnostics:
+            failure.update(diagnostics)
 
         stock.webull_preview = failure
         return failure
@@ -291,6 +296,7 @@ class WebullPreviewService:
         live_policy_weights = {}
         live_policy_ranks = {}
         live_policy_scores = {}
+        whole_share_unaffordable_symbols = set()
 
         self.committed_policy_funded = False
         self.committed_policy_decision_reason = None
@@ -507,6 +513,15 @@ class WebullPreviewService:
                         stock.symbol
                     ] = executable_weight
 
+            selected_symbols = {
+                stock.symbol
+                for stock in selected_stocks
+            }
+            whole_share_unaffordable_symbols = (
+                set(funded_by_symbol)
+                - selected_symbols
+            )
+
         preview_safety_ceiling = max(
             0.0,
             preview_exposure_ceiling
@@ -545,6 +560,65 @@ class WebullPreviewService:
                     # The committed policy intentionally gives
                     # non-funded candidates zero preview capital.
                     if policy_budget <= 0:
+                        if (
+                            stock.symbol
+                            in whole_share_unaffordable_symbols
+                        ):
+                            required_cost = round(
+                                float(stock.limit_buy),
+                                4,
+                            )
+                            results.append(
+                                self._failure(
+                                    stock,
+                                    (
+                                        "Whole-share preview is "
+                                        "unaffordable: deployable "
+                                        "pool "
+                                        f"${allocation_plan.deployable_pool:.2f}; "
+                                        "one share requires "
+                                        f"${required_cost:.4f}."
+                                    ),
+                                    reason=(
+                                        "WHOLE_SHARE_UNAFFORDABLE"
+                                    ),
+                                    diagnostics={
+                                        "deployablePool": (
+                                            allocation_plan
+                                            .deployable_pool
+                                        ),
+                                        "recommendedAllocation": 0.0,
+                                        "requiredOneShareCost": (
+                                            required_cost
+                                        ),
+                                    },
+                                )
+                            )
+                        else:
+                            results.append(
+                                self._failure(
+                                    stock,
+                                    (
+                                        "Committed live capital "
+                                        "policy assigned no preview "
+                                        "allocation."
+                                    ),
+                                    reason=(
+                                        "ZERO_POLICY_ALLOCATION"
+                                    ),
+                                    diagnostics={
+                                        "deployablePool": (
+                                            allocation_plan
+                                            .deployable_pool
+                                        ),
+                                        "recommendedAllocation": 0.0,
+                                        "requiredOneShareCost": round(
+                                            float(stock.limit_buy),
+                                            4,
+                                        ),
+                                    },
+                                )
+                            )
                         continue
 
                 recommended_allocation = min(
