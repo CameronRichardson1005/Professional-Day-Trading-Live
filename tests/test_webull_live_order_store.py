@@ -291,6 +291,78 @@ def test_reservation_is_durable_private_and_duplicate_blocking(tmp_path):
         WebullLiveOrderStore(path).reserve(intent(), now=NOW)
 
 
+def test_manipulation_reservation_blocks_changed_quantity_for_symbol_date(
+    tmp_path,
+):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    store.reserve(
+        intent(
+            strategy_name=" manipulation_opening_15m ",
+            symbol=" open ",
+        ),
+        now=NOW,
+    )
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="DUPLICATE_ORDER_INTENT",
+    ):
+        store.reserve(intent(quantity=11), now=NOW)
+
+
+def test_manipulation_reservation_blocks_changed_price_for_symbol_date(
+    tmp_path,
+):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    store.reserve(intent(), now=NOW)
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="DUPLICATE_ORDER_INTENT",
+    ):
+        store.reserve(intent(limit_price=4.3), now=NOW)
+
+
+def test_terminal_manipulation_record_still_blocks_symbol_date(tmp_path):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    reserved = store.reserve(intent(), now=NOW)
+    unknown = store.mark_submission_unknown(
+        reserved.client_order_id,
+        now=NOW + timedelta(seconds=1),
+    )
+    store.record_reconciliation(
+        unknown.client_order_id,
+        state="CANCELLED",
+        broker_order_id="broker-1",
+        filled_quantity=0.0,
+        filled_price=None,
+        checked_at=NOW + timedelta(seconds=2),
+    )
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="DUPLICATE_ORDER_INTENT",
+    ):
+        store.reserve(intent(quantity=11), now=NOW + timedelta(seconds=3))
+
+
+def test_other_strategy_can_reserve_changed_quantity_for_symbol_date(
+    tmp_path,
+):
+    store = WebullLiveOrderStore(tmp_path / "live-orders.json")
+    first = store.reserve(
+        intent(strategy_name="RESEARCH_ALPHA"),
+        now=NOW,
+    )
+    second = store.reserve(
+        intent(strategy_name="RESEARCH_ALPHA", quantity=11),
+        now=NOW + timedelta(seconds=1),
+    )
+
+    assert first.client_order_id != second.client_order_id
+    assert len(store.load()) == 2
+
+
 def test_atomic_replace_has_no_fallible_post_replace_permission_step(
     monkeypatch,
     tmp_path,

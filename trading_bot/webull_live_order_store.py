@@ -678,14 +678,6 @@ class WebullLiveOrderStore:
     ) -> WebullLiveOrderRecord:
         with self._locked(exclusive=True):
             identity = build_order_identity(intent)
-            records = self._load_unlocked()
-            if identity.client_order_id in records or any(
-                item.idempotency_key == identity.idempotency_key
-                for item in records.values()
-            ):
-                raise WebullLiveOrderStoreError(
-                    "DUPLICATE_ORDER_INTENT"
-                )
             record = validate_live_order_record(
                 WebullLiveOrderRecord(
                     idempotency_key=identity.idempotency_key,
@@ -705,6 +697,28 @@ class WebullLiveOrderStore:
                     updated_at=now,
                 )
             )
+            records = self._load_unlocked()
+            if (
+                identity.client_order_id in records
+                or any(
+                    item.idempotency_key == identity.idempotency_key
+                    for item in records.values()
+                )
+                or (
+                    record.strategy_name
+                    == config.MANIPULATION_STRATEGY_NAME
+                    and any(
+                        item.strategy_name
+                        == config.MANIPULATION_STRATEGY_NAME
+                        and item.trading_date == record.trading_date
+                        and item.symbol == record.symbol
+                        for item in records.values()
+                    )
+                )
+            ):
+                raise WebullLiveOrderStoreError(
+                    "DUPLICATE_ORDER_INTENT"
+                )
             records[record.client_order_id] = record
             self._save_unlocked(records)
             return record
