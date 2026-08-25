@@ -136,6 +136,25 @@ def test_integrated_paper_confirmation_skips_failed_preview():
     assert records == []
 
 
+def test_integrated_paper_confirmation_skips_unfunded_preview():
+    bot = object.__new__(TradingBot)
+
+    records = bot.process_webull_paper_confirmations(
+        preview_results=[{
+            "symbol": "OPEN",
+            "status": "PREVIEW UNFUNDED",
+            "orderable": False,
+        }],
+        input_fn=lambda prompt: (
+            (_ for _ in ()).throw(
+                AssertionError("Should not prompt.")
+            )
+        ),
+    )
+
+    assert records == []
+
+
 def test_integrated_confirmation_explains_cash_risk_block(
     capsys,
 ):

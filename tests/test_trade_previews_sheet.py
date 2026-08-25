@@ -163,6 +163,90 @@ def test_trade_previews_preserves_blocked_status():
     ]
 
 
+def test_trade_previews_preserves_unfunded_status():
+    client, worksheet = build_client()
+
+    client.write_trade_previews_today(
+        date_str="2026-08-25",
+        previews=[{
+            "time": "09:46:00",
+            "rank": "",
+            "strategy": "Manipulation",
+            "symbol": "SOUN",
+            "entry": 4.25,
+            "exit": 4.50,
+            "quantity": 1,
+            "allocation_weight": 0.0,
+            "recommended_allocation": 0.0,
+            "status": "PREVIEW UNFUNDED",
+        }],
+    )
+
+    assert worksheet.values[1] == [
+        "2026-08-25",
+        "09:46:00",
+        "",
+        "Manipulation",
+        "SOUN",
+        4.25,
+        4.50,
+        1,
+        "0.00%",
+        "$0.00",
+        "PREVIEW UNFUNDED",
+    ]
+
+
+def test_dashboard_builder_includes_unfunded_previews():
+    from trading_bot.bot import TradingBot
+    from trading_bot.models import Stock
+
+    bot = object.__new__(TradingBot)
+    captured = []
+
+    class FakeTradingSheets:
+        def write_trade_previews_today(self, **kwargs):
+            captured.extend(kwargs["previews"])
+
+    bot.trading_sheets = FakeTradingSheets()
+    bot.initialise_trading_sheets = lambda: None
+    stock = Stock(symbol="SOUN")
+    stock.signal = "INVEST"
+    stock.webull_preview = {
+        "status": "PREVIEW UNFUNDED",
+        "limitBuy": 4.25,
+        "target": 4.50,
+        "quantity": 1,
+        "allocationWeight": 0.0,
+        "recommendedAllocation": 0.0,
+    }
+    bot.stocks = {"SOUN": stock}
+    bot.quick_flip_webull_previews = [{
+        "status": "PREVIEW UNFUNDED",
+        "symbol": "RIVN",
+        "limitBuy": 14.0,
+        "takeProfit1": 14.25,
+        "takeProfit2": 14.50,
+        "quantity": 1,
+        "allocationWeight": 0.0,
+        "recommendedAllocation": 0.0,
+    }]
+    bot.quick_flip_results = {}
+    bot.live_committed_policy_manipulation_funded = False
+    bot.live_committed_policy_quick_flip_funded = False
+
+    bot.write_trade_previews_dashboard("2026-08-25")
+
+    assert [row["symbol"] for row in captured] == [
+        "SOUN",
+        "RIVN",
+    ]
+    assert all(
+        row["status"] == "PREVIEW UNFUNDED"
+        for row in captured
+    )
+
+
 def test_trade_previews_ignores_non_display_statuses():
     client, worksheet = build_client()
 

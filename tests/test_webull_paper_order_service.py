@@ -278,6 +278,7 @@ def test_fresh_account_recheck_can_block_order(
 
     service.snapshot_client = FakeSnapshotClient(
         cash_account(
+            available_cash=42.50,
             position_exposure=470.0
         )
     )
