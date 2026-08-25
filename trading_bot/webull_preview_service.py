@@ -136,14 +136,24 @@ class WebullPreviewService:
             limit_price=request.limit_price,
             manually_approved=False,
         )
+        informational_validation_ceiling = max(
+            preview_safety_ceiling,
+            round(
+                account.current_total_exposure
+                + request.estimated_position_value,
+                2,
+            ),
+        )
         safety = WebullSafetyGate.evaluate(
             account=account,
             proposal=proposal,
             require_manual_approval=False,
             operational_cap_override=(
-                preview_safety_ceiling
+                informational_validation_ceiling
             ),
-            hard_cap_override=preview_safety_ceiling,
+            hard_cap_override=(
+                informational_validation_ceiling
+            ),
         )
 
         funding_reasons = {
@@ -152,7 +162,10 @@ class WebullPreviewService:
             "OPERATIONAL_EXPOSURE_CAP_EXCEEDED",
         }
 
-        if safety.reason not in funding_reasons:
+        if (
+            not safety.allowed
+            and safety.reason not in funding_reasons
+        ):
             return self._failure(
                 stock,
                 (
@@ -160,6 +173,29 @@ class WebullPreviewService:
                     f"preview: {safety.reason}"
                 ),
                 reason=safety.reason,
+            )
+
+        if (
+            request.estimated_position_value
+            > account.available_cash
+        ):
+            informational_reason = (
+                "INSUFFICIENT_AVAILABLE_CASH"
+            )
+        elif (
+            request.estimated_position_value
+            > max(
+                0.0,
+                preview_safety_ceiling
+                - account.current_total_exposure,
+            )
+        ):
+            informational_reason = (
+                "DEPLOYMENT_RESERVE_LIMIT"
+            )
+        else:
+            informational_reason = (
+                "INSUFFICIENT_POLICY_ALLOCATION"
             )
 
         preview = {
@@ -205,9 +241,7 @@ class WebullPreviewService:
                 stock.pullback_volume_ratio
             ),
             "safetyAllowed": False,
-            "safetyReason": (
-                "INSUFFICIENT_AVAILABLE_CASH"
-            ),
+            "safetyReason": informational_reason,
             "manualApprovalRequired": (
                 WEBULL_REQUIRE_MANUAL_APPROVAL
             ),

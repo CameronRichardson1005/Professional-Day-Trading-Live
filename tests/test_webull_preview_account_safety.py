@@ -153,6 +153,91 @@ def test_insufficient_cash_returns_local_unfunded_preview(
     assert store.load_preview("TEST") is None
 
 
+def test_zero_cash_still_returns_local_unfunded_preview(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    stock = invest_stock("TEST")
+    client = FakePreviewClient()
+    service = WebullPreviewService(
+        client=client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=0.0)
+        ),
+        preview_store=WebullPreviewStore(
+            tmp_path / "previews.json"
+        ),
+    )
+
+    with patch(
+        "trading_bot.webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        result = service.prepare_previews({
+            "TEST": stock,
+        })[0]
+
+    assert result["status"] == "PREVIEW UNFUNDED"
+    assert result["requiredAdditionalCash"] == 10.0
+    assert client.requests == []
+
+
+def test_small_per_candidate_budget_remains_informational(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    first = invest_stock(
+        "ONE",
+        limit_buy=5.0,
+        trading_stop=4.0,
+    )
+    second = invest_stock(
+        "TWO",
+        limit_buy=5.0,
+        trading_stop=4.0,
+    )
+    client = FakePreviewClient()
+    service = WebullPreviewService(
+        client=client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=10.0)
+        ),
+        preview_store=WebullPreviewStore(
+            tmp_path / "previews.json"
+        ),
+    )
+
+    with patch(
+        "trading_bot.webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        results = service.prepare_previews({
+            "ONE": first,
+            "TWO": second,
+        })
+
+    assert [
+        result["status"] for result in results
+    ] == [
+        "PREVIEW UNFUNDED",
+        "PREVIEW UNFUNDED",
+    ]
+    assert all(
+        result["safetyReason"]
+        == "INSUFFICIENT_POLICY_ALLOCATION"
+        for result in results
+    )
+    assert client.requests == []
+
+
 def test_personal_holding_symbol_never_reaches_preview_client(
     tmp_path,
 ):

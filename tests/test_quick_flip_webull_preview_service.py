@@ -137,6 +137,82 @@ def test_quick_flip_insufficient_cash_returns_local_unfunded_preview(
     assert store.load_preview("TEST") is None
 
 
+def test_quick_flip_zero_cash_still_returns_unfunded_preview(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    client = FakePreviewClient()
+    service = QuickFlipWebullPreviewService(
+        client=client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=0.0)
+        ),
+        preview_store=WebullPreviewStore(
+            tmp_path / "previews.json"
+        ),
+    )
+
+    with patch(
+        "trading_bot."
+        "quick_flip_webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        preview = service.prepare_previews({
+            "TEST": Result(signal_for("TEST")),
+        })[0]
+
+    assert preview["status"] == "PREVIEW UNFUNDED"
+    assert preview["requiredAdditionalCash"] == 10.0
+    assert client.requests == []
+
+
+def test_quick_flip_small_candidate_budget_is_informational(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    client = FakePreviewClient()
+    service = QuickFlipWebullPreviewService(
+        client=client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=10.0)
+        ),
+        preview_store=WebullPreviewStore(
+            tmp_path / "previews.json"
+        ),
+    )
+
+    with patch(
+        "trading_bot."
+        "quick_flip_webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        previews = service.prepare_previews({
+            "ONE": Result(signal_for("ONE", entry=5.0)),
+            "TWO": Result(signal_for("TWO", entry=5.0)),
+        })
+
+    assert [
+        preview["status"] for preview in previews
+    ] == [
+        "PREVIEW UNFUNDED",
+        "PREVIEW UNFUNDED",
+    ]
+    assert all(
+        preview["safetyReason"]
+        == "INSUFFICIENT_POLICY_ALLOCATION"
+        for preview in previews
+    )
+    assert client.requests == []
+
+
 def test_quick_flip_personal_symbol_never_reaches_preview_client(
     tmp_path,
 ):
