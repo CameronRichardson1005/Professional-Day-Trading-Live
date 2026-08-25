@@ -156,6 +156,67 @@ def test_builds_read_only_cash_account_state():
     assert state.data_is_current
 
 
+def test_separates_protected_personal_exposure():
+    client = trade_client(
+        positions=FakeResponse([
+            {
+                "symbol": "BBAI",
+                "quantity": "300",
+                "market_price": "3",
+                "market_value": "900",
+            },
+            {
+                "symbol": "TEST",
+                "quantity": "10",
+                "market_price": "10",
+                "market_value": "100",
+            },
+        ]),
+        open_orders=FakeResponse([
+            {
+                "symbol": "COIN",
+                "side": "BUY",
+                "quantity": "1",
+                "filled_quantity": "0",
+                "limit_price": "25",
+            },
+            {
+                "symbol": "TEST",
+                "side": "BUY",
+                "quantity": "5",
+                "filled_quantity": "0",
+                "limit_price": "10",
+            },
+        ]),
+    )
+
+    state = WebullAccountSnapshotClient(
+        trade_client=client,
+        personal_holding_symbols={"bbai", "COIN"},
+    ).get_account_state()
+
+    assert state.position_exposure == 100.0
+    assert state.personal_position_exposure == 900.0
+    assert state.open_buy_order_exposure == 50.0
+    assert state.personal_open_buy_order_exposure == 25.0
+    assert state.current_total_exposure == 150.0
+    assert state.broker_total_exposure == 1075.0
+    assert state.protected_symbols == frozenset(
+        {"BBAI", "COIN"}
+    )
+
+
+def test_invalid_personal_holding_symbol_fails_closed():
+    with pytest.raises(
+        WebullAccountSnapshotError,
+        match="personal holding symbol",
+    ):
+        WebullAccountSnapshotClient(
+            trade_client=trade_client(),
+            personal_holding_symbols={"BAD SYMBOL"},
+        )
+
+
 def test_uses_v3_open_order_endpoint():
     client = trade_client()
 
