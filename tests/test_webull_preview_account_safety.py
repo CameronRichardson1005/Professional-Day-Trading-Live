@@ -93,6 +93,7 @@ def cash_account(
     available_cash=1000.0,
     position_exposure=0.0,
     open_buy_order_exposure=0.0,
+    protected_symbols=frozenset(),
 ):
     return WebullAccountState(
         account_type="CASH",
@@ -102,7 +103,93 @@ def cash_account(
             open_buy_order_exposure
         ),
         data_is_current=True,
+        protected_symbols=protected_symbols,
     )
+
+
+def test_insufficient_cash_returns_local_unfunded_preview(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    stock = invest_stock(
+        "TEST",
+        limit_buy=10.0,
+        trading_stop=9.0,
+    )
+    preview_client = FakePreviewClient()
+    store = WebullPreviewStore(
+        tmp_path / "previews.json"
+    )
+    service = WebullPreviewService(
+        client=preview_client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=1.71)
+        ),
+        preview_store=store,
+    )
+
+    with patch(
+        "trading_bot.webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        result = service.prepare_previews({
+            stock.symbol: stock,
+        })[0]
+
+    assert result["status"] == "PREVIEW UNFUNDED"
+    assert result["quantity"] == 1
+    assert result["estimatedPositionValue"] == 10.0
+    assert result["requiredAdditionalCash"] == 8.29
+    assert result["orderable"] is False
+    assert result["brokerPreviewRequested"] is False
+    assert result["safetyReason"] == (
+        "INSUFFICIENT_AVAILABLE_CASH"
+    )
+    assert preview_client.requests == []
+    assert store.load_preview("TEST") is None
+
+
+def test_personal_holding_symbol_never_reaches_preview_client(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    stock = invest_stock("BBAI")
+    preview_client = FakePreviewClient()
+    store = WebullPreviewStore(
+        tmp_path / "previews.json"
+    )
+    service = WebullPreviewService(
+        client=preview_client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(
+                protected_symbols=frozenset({"BBAI"}),
+            )
+        ),
+        preview_store=store,
+    )
+
+    with patch(
+        "trading_bot.webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        result = service.prepare_previews({
+            stock.symbol: stock,
+        })[0]
+
+    assert result["status"] == "PREVIEW FAILED"
+    assert result["safetyReason"] == (
+        "PERSONAL_HOLDING_SYMBOL"
+    )
+    assert preview_client.requests == []
+    assert store.load_preview("BBAI") is None
 
 
 def test_preview_uses_dynamic_cash_safe_allowance():
@@ -534,7 +621,7 @@ def test_live_equal_weight_rebalances_unbuyable_whole_share_budgets(
 def test_live_equal_weight_reports_every_unaffordable_invest_signal(
     monkeypatch,
 ):
-    """A zero-preview live batch must explain every skipped signal."""
+    """A zero-funded batch keeps every signal informational."""
     from types import SimpleNamespace
 
     import trading_bot.webull_preview_service as module
@@ -577,8 +664,9 @@ def test_live_equal_weight_reports_every_unaffordable_invest_signal(
         fake_live_plan,
     )
 
+    preview_client = FakePreviewClient()
     service = WebullPreviewService(
-        client=FakePreviewClient(),
+        client=preview_client,
         snapshot_client=FakeSnapshotClient(
             cash_account(available_cash=6.00)
         ),
@@ -606,13 +694,21 @@ def test_live_equal_weight_reports_every_unaffordable_invest_signal(
         "PLTR",
         "MU",
     ]
-    assert {
-        result["reason"]
-        for result in results
-    } == {"WHOLE_SHARE_UNAFFORDABLE"}
     assert all(
-        result["status"] == "PREVIEW FAILED"
+        result["status"] == "PREVIEW UNFUNDED"
         for result in results
     )
-    assert results[0]["deployablePool"] == 5.40
-    assert results[0]["requiredOneShareCost"] == 7.00
+    assert all(
+        result["quantity"] == 1
+        for result in results
+    )
+    assert all(
+        result["safetyReason"]
+        == "INSUFFICIENT_AVAILABLE_CASH"
+        for result in results
+    )
+    assert all(
+        result["recommendedAllocation"] == 0.0
+        for result in results
+    )
+    assert preview_client.requests == []

@@ -116,6 +116,146 @@ class QuickFlipWebullPreviewService:
             "error": error,
         }
 
+    def _unfunded_or_blocked_preview(
+        self,
+        *,
+        symbol: str,
+        signal: Any,
+        account: WebullAccountState,
+        preview_safety_ceiling: float,
+        allocation_plan: Any,
+    ) -> dict[str, Any]:
+        request = build_quick_flip_preview_request(
+            symbol=symbol,
+            signal=signal,
+            max_position_value=float(signal.entry_price),
+        )
+        proposal = WebullOrderProposal(
+            symbol=request.symbol,
+            side="BUY",
+            quantity=request.quantity,
+            limit_price=request.limit_price,
+            manually_approved=False,
+        )
+        safety = WebullSafetyGate.evaluate(
+            account=account,
+            proposal=proposal,
+            require_manual_approval=False,
+            operational_cap_override=(
+                preview_safety_ceiling
+            ),
+            hard_cap_override=preview_safety_ceiling,
+        )
+
+        funding_reasons = {
+            "INSUFFICIENT_AVAILABLE_CASH",
+            "HARD_EXPOSURE_CAP_EXCEEDED",
+            "OPERATIONAL_EXPOSURE_CAP_EXCEEDED",
+        }
+
+        if safety.reason not in funding_reasons:
+            return self._failure(
+                symbol=symbol,
+                error=(
+                    "Webull safety gate rejected the Quick "
+                    f"Flip preview: {safety.reason}"
+                ),
+                reason=safety.reason,
+            )
+
+        confirmation_time = getattr(
+            signal,
+            "confirmation_time",
+            None,
+        )
+
+        if (
+            confirmation_time is not None
+            and hasattr(confirmation_time, "isoformat")
+        ):
+            confirmation_time = (
+                confirmation_time.isoformat()
+            )
+
+        return {
+            "status": "PREVIEW UNFUNDED",
+            "submitted": False,
+            "symbol": request.symbol,
+            "strategyName": "QUICK_FLIP",
+            "side": "BUY",
+            "quantity": request.quantity,
+            "limitBuy": request.limit_price,
+            "takeProfit1": request.take_profit_1,
+            "takeProfit2": request.take_profit_2,
+            "automaticStopLoss": False,
+            "estimatedPositionValue": (
+                request.estimated_position_value
+            ),
+            "proposedExposure": (
+                request.estimated_position_value
+            ),
+            "maxPositionValue": (
+                request.max_position_value
+            ),
+            "sizingConstraint": (
+                request.sizing_constraint
+            ),
+            "estimatedCost": (
+                request.estimated_position_value
+            ),
+            "estimatedTransactionFee": 0.0,
+            "currency": "USD",
+            "safetyAllowed": False,
+            "safetyReason": (
+                "INSUFFICIENT_AVAILABLE_CASH"
+            ),
+            "manualApprovalRequired": (
+                WEBULL_REQUIRE_MANUAL_APPROVAL
+            ),
+            "manualApprovalGranted": False,
+            "orderable": False,
+            "brokerPreviewRequested": False,
+            "confirmationTime": confirmation_time,
+            "availableCashBeforePreview": (
+                account.available_cash
+            ),
+            "currentExposure": (
+                account.current_total_exposure
+            ),
+            "projectedExposure": round(
+                account.current_total_exposure
+                + request.estimated_position_value,
+                2,
+            ),
+            "hardExposureCap": preview_safety_ceiling,
+            "operationalExposureCap": (
+                preview_safety_ceiling
+            ),
+            "requiredAdditionalCash": round(
+                max(
+                    0.0,
+                    request.estimated_position_value
+                    - account.available_cash,
+                ),
+                2,
+            ),
+            "recommendedAllocation": 0.0,
+            "allocationWeight": 0.0,
+            "safeCapitalBase": (
+                allocation_plan.safe_capital_base
+            ),
+            "deployableCapitalPool": (
+                allocation_plan.deployable_pool
+            ),
+            "capitalAllocationMethod": (
+                allocation_plan.method
+            ),
+            "error": (
+                "Informational one-share preview only; "
+                "verified cash cannot currently fund it."
+            ),
+        }
+
     def _persist_ready_previews(
         self,
         previews: list[dict[str, Any]],
@@ -420,12 +560,45 @@ class QuickFlipWebullPreviewService:
                     )
 
                     if policy_budget <= 0:
+                        if (
+                            allocation_plan.deployable_pool
+                            < float(signal.entry_price)
+                        ):
+                            previews.append(
+                                self._unfunded_or_blocked_preview(
+                                    symbol=symbol,
+                                    signal=signal,
+                                    account=working_account,
+                                    preview_safety_ceiling=(
+                                        preview_safety_ceiling
+                                    ),
+                                    allocation_plan=(
+                                        allocation_plan
+                                    ),
+                                )
+                            )
                         continue
 
                 recommended_allocation = min(
                     remaining_allowance,
                     policy_budget,
                 )
+
+                if recommended_allocation < float(
+                    signal.entry_price
+                ):
+                    previews.append(
+                        self._unfunded_or_blocked_preview(
+                            symbol=symbol,
+                            signal=signal,
+                            account=working_account,
+                            preview_safety_ceiling=(
+                                preview_safety_ceiling
+                            ),
+                            allocation_plan=allocation_plan,
+                        )
+                    )
+                    continue
 
                 if recommended_allocation <= 0:
                     continue

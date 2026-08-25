@@ -81,6 +81,7 @@ def cash_account(
     available_cash=1000.0,
     position_exposure=0.0,
     open_buy_order_exposure=0.0,
+    protected_symbols=frozenset(),
 ):
     return WebullAccountState(
         account_type="CASH",
@@ -90,7 +91,89 @@ def cash_account(
             open_buy_order_exposure
         ),
         data_is_current=True,
+        protected_symbols=protected_symbols,
     )
+
+
+def test_quick_flip_insufficient_cash_returns_local_unfunded_preview(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    client = FakePreviewClient()
+    store = WebullPreviewStore(
+        tmp_path / "previews.json"
+    )
+    service = QuickFlipWebullPreviewService(
+        client=client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(available_cash=1.71)
+        ),
+        preview_store=store,
+    )
+
+    with patch(
+        "trading_bot."
+        "quick_flip_webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        preview = service.prepare_previews({
+            "TEST": Result(signal_for("TEST")),
+        })[0]
+
+    assert preview["status"] == "PREVIEW UNFUNDED"
+    assert preview["quantity"] == 1
+    assert preview["estimatedPositionValue"] == 10.0
+    assert preview["requiredAdditionalCash"] == 8.29
+    assert preview["orderable"] is False
+    assert preview["brokerPreviewRequested"] is False
+    assert preview["safetyReason"] == (
+        "INSUFFICIENT_AVAILABLE_CASH"
+    )
+    assert client.requests == []
+    assert store.load_preview("TEST") is None
+
+
+def test_quick_flip_personal_symbol_never_reaches_preview_client(
+    tmp_path,
+):
+    from trading_bot.webull_preview_store import (
+        WebullPreviewStore,
+    )
+
+    client = FakePreviewClient()
+    store = WebullPreviewStore(
+        tmp_path / "previews.json"
+    )
+    service = QuickFlipWebullPreviewService(
+        client=client,
+        snapshot_client=FakeSnapshotClient(
+            cash_account(
+                protected_symbols=frozenset({"OPEN"}),
+            )
+        ),
+        preview_store=store,
+    )
+
+    with patch(
+        "trading_bot."
+        "quick_flip_webull_preview_service."
+        "WEBULL_PREVIEW_ENABLED",
+        True,
+    ):
+        preview = service.prepare_previews({
+            "OPEN": Result(signal_for("OPEN")),
+        })[0]
+
+    assert preview["status"] == "PREVIEW FAILED"
+    assert preview["safetyReason"] == (
+        "PERSONAL_HOLDING_SYMBOL"
+    )
+    assert client.requests == []
+    assert store.load_preview("OPEN") is None
 
 
 def test_quick_flip_preview_is_long_only_and_stop_free(
