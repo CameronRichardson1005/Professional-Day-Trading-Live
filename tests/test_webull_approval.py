@@ -109,6 +109,40 @@ def test_creates_pending_one_time_ticket():
     )
 
 
+def test_approval_uses_ninety_percent_dynamic_cash_ceiling():
+    queue = WebullApprovalQueue()
+
+    ticket = queue.create(
+        proposal=proposal(
+            quantity=70,
+            limit_price=10.0,
+        ),
+        account=cash_account(
+            available_cash=1000.0,
+        ),
+    )
+
+    assert ticket.proposed_exposure == 700.0
+
+
+def test_approval_rejects_order_above_dynamic_cash_ceiling():
+    queue = WebullApprovalQueue()
+
+    with pytest.raises(
+        WebullApprovalError,
+        match="HARD_EXPOSURE_CAP_EXCEEDED",
+    ):
+        queue.create(
+            proposal=proposal(
+                quantity=46,
+                limit_price=10.0,
+            ),
+            account=cash_account(
+                available_cash=500.0,
+            ),
+        )
+
+
 def test_margin_account_cannot_create_approval():
     queue = WebullApprovalQueue()
 
@@ -258,6 +292,7 @@ def test_final_account_recheck_blocks_new_exposure():
     queue, ticket, order = approved_ticket()
 
     changed_account = cash_account(
+        available_cash=40.0,
         position_exposure=470.0,
     )
 
@@ -438,6 +473,7 @@ def test_paper_claim_rechecks_current_account():
     queue, ticket, order = approved_ticket()
 
     changed_account = cash_account(
+        available_cash=40.0,
         position_exposure=470.0,
     )
 
