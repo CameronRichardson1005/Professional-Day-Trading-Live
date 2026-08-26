@@ -8,8 +8,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Callable
 
+from .capital_allocator import (
+    build_cash_safe_exposure_ceiling,
+)
 from .config import (
     WEBULL_APPROVAL_TTL_SECONDS,
+    WEBULL_CAPITAL_DEPLOYMENT_FRACTION,
     WEBULL_ORDER_SUBMISSION_ENABLED,
     WEBULL_TRADING_KILL_SWITCH,
 )
@@ -256,10 +260,21 @@ class WebullApprovalQueue:
         proposal: WebullOrderProposal,
         account: WebullAccountState,
     ) -> WebullApprovalTicket:
+        exposure_ceiling = (
+            build_cash_safe_exposure_ceiling(
+                account,
+                deployment_fraction=(
+                    WEBULL_CAPITAL_DEPLOYMENT_FRACTION
+                ),
+            )
+        )
+
         preview_decision = WebullSafetyGate.evaluate(
             account=account,
             proposal=proposal,
             require_manual_approval=False,
+            operational_cap_override=exposure_ceiling,
+            hard_cap_override=exposure_ceiling,
         )
 
         if not preview_decision.allowed:
@@ -398,9 +413,20 @@ class WebullApprovalQueue:
             manually_approved=True,
         )
 
+        exposure_ceiling = (
+            build_cash_safe_exposure_ceiling(
+                current_account,
+                deployment_fraction=(
+                    WEBULL_CAPITAL_DEPLOYMENT_FRACTION
+                ),
+            )
+        )
+
         final_decision = WebullSafetyGate.evaluate(
             account=current_account,
             proposal=approved_proposal,
+            operational_cap_override=exposure_ceiling,
+            hard_cap_override=exposure_ceiling,
         )
 
         if not final_decision.allowed:
@@ -467,9 +493,20 @@ class WebullApprovalQueue:
             manually_approved=True,
         )
 
+        exposure_ceiling = (
+            build_cash_safe_exposure_ceiling(
+                current_account,
+                deployment_fraction=(
+                    WEBULL_CAPITAL_DEPLOYMENT_FRACTION
+                ),
+            )
+        )
+
         final_decision = WebullSafetyGate.evaluate(
             account=current_account,
             proposal=approved_proposal,
+            operational_cap_override=exposure_ceiling,
+            hard_cap_override=exposure_ceiling,
         )
 
         if not final_decision.allowed:

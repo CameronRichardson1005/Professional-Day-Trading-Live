@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from webull.trade.trade_client import TradeClient
@@ -7,6 +8,7 @@ from webull.trade.trade_client import TradeClient
 from .config import (
     WEBULL_APP_KEY,
     WEBULL_APP_SECRET,
+    WEBULL_PERSONAL_HOLDING_SYMBOLS,
 )
 from .webull_account_parser import (
     WebullResponseError,
@@ -36,7 +38,37 @@ class WebullAccountSnapshotClient:
     def __init__(
         self,
         trade_client: Any | None = None,
+        personal_holding_symbols: (
+            set[str] | frozenset[str] | None
+        ) = None,
     ) -> None:
+        configured_symbols = (
+            WEBULL_PERSONAL_HOLDING_SYMBOLS
+            if personal_holding_symbols is None
+            else personal_holding_symbols
+        )
+
+        normalized_symbols = frozenset(
+            str(symbol).strip().upper()
+            for symbol in configured_symbols
+        )
+
+        if any(
+            not symbol
+            or re.fullmatch(
+                r"[A-Z0-9.-]+",
+                symbol,
+            ) is None
+            for symbol in normalized_symbols
+        ):
+            raise WebullAccountSnapshotError(
+                "Webull personal holding symbol was invalid."
+            )
+
+        self._personal_holding_symbols = (
+            normalized_symbols
+        )
+
         if trade_client is not None:
             self._trade_client = trade_client
             return
@@ -148,6 +180,18 @@ class WebullAccountSnapshotClient:
             sum(
                 position.market_value
                 for position in positions
+                if position.symbol
+                not in self._personal_holding_symbols
+            ),
+            2,
+        )
+
+        personal_position_exposure = round(
+            sum(
+                position.market_value
+                for position in positions
+                if position.symbol
+                in self._personal_holding_symbols
             ),
             2,
         )
@@ -156,6 +200,18 @@ class WebullAccountSnapshotClient:
             sum(
                 order.reserved_exposure
                 for order in open_orders
+                if order.symbol
+                not in self._personal_holding_symbols
+            ),
+            2,
+        )
+
+        personal_open_buy_order_exposure = round(
+            sum(
+                order.reserved_exposure
+                for order in open_orders
+                if order.symbol
+                in self._personal_holding_symbols
             ),
             2,
         )
@@ -169,4 +225,13 @@ class WebullAccountSnapshotClient:
             ),
             data_is_current=True,
             buying_power=balance.buying_power,
+            personal_position_exposure=(
+                personal_position_exposure
+            ),
+            personal_open_buy_order_exposure=(
+                personal_open_buy_order_exposure
+            ),
+            protected_symbols=(
+                self._personal_holding_symbols
+            ),
         )

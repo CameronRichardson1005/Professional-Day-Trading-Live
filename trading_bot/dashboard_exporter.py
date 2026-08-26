@@ -374,6 +374,14 @@ class DashboardExporter:
                 ),
                 "currency": "currency",
                 "error": "error",
+                "orderable": "orderable",
+                "brokerPreviewRequested": (
+                    "brokerPreviewRequested"
+                ),
+                "requiredAdditionalCash": (
+                    "requiredAdditionalCash"
+                ),
+                "safetyReason": "safetyReason",
             }
 
             for output_name, source_name in optional_fields.items():

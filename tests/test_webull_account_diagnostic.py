@@ -32,6 +32,9 @@ def cash_state(
     available_cash=1000.0,
     position_exposure=0.0,
     open_buy_order_exposure=0.0,
+    personal_position_exposure=0.0,
+    personal_open_buy_order_exposure=0.0,
+    protected_symbols=frozenset(),
 ):
     return WebullAccountState(
         account_type="CASH",
@@ -41,6 +44,13 @@ def cash_state(
             open_buy_order_exposure
         ),
         data_is_current=True,
+        personal_position_exposure=(
+            personal_position_exposure
+        ),
+        personal_open_buy_order_exposure=(
+            personal_open_buy_order_exposure
+        ),
+        protected_symbols=protected_symbols,
     )
 
 
@@ -50,18 +60,25 @@ def test_formats_redacted_cash_account_summary():
             available_cash=1000.0,
             position_exposure=100.0,
             open_buy_order_exposure=50.0,
+            personal_position_exposure=900.0,
+            personal_open_buy_order_exposure=25.0,
+            protected_symbols=frozenset(
+                {"BBAI", "COIN"}
+            ),
         )
     )
 
     assert "Account type: CASH" in output
     assert "Available cash: $1,000.00" in output
-    assert "Position exposure: $100.00" in output
-    assert "Open-buy exposure: $50.00" in output
-    assert "Current total exposure: $150.00" in output
-    assert (
-        "Remaining operational allowance: $325.00"
-        in output
-    )
+    assert "Bot-managed position exposure: $100.00" in output
+    assert "Bot-managed open-buy exposure: $50.00" in output
+    assert "Current bot-managed exposure: $150.00" in output
+    assert "Personal position exposure: $900.00" in output
+    assert "Personal open-buy exposure: $25.00" in output
+    assert "Broker total exposure: $1,075.00" in output
+    assert "Protected personal symbols: BBAI, COIN" in output
+    assert "Dynamic 90% bot ceiling: $1,050.00" in output
+    assert "Remaining bot allowance: $900.00" in output
     assert "Real order submission enabled: NO" in output
     assert "Preview safety status: ELIGIBLE" in output
     assert "NO ORDERS SUBMITTED OR MODIFIED" in output
@@ -82,17 +99,15 @@ def test_margin_account_is_reported_as_blocked():
     assert "Preview safety status: BLOCKED" in output
 
 
-def test_operational_cap_blocks_preview_status():
+def test_zero_cash_blocks_preview_status():
     output = format_account_diagnostic(
         cash_state(
             position_exposure=475.0,
+            available_cash=0.0,
         )
     )
 
-    assert (
-        "Remaining operational allowance: $0.00"
-        in output
-    )
+    assert "Remaining bot allowance: $0.00" in output
     assert "Preview safety status: BLOCKED" in output
 
 

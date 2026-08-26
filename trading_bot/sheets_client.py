@@ -532,6 +532,7 @@ class SheetsClient:
             "ELIGIBLE - LIMIT REACHED",
             "PARTIAL",
             "WARNING",
+            "PREVIEW UNFUNDED",
         }
 
         if normalised in green_values:
@@ -1057,6 +1058,12 @@ class SheetsClient:
             "blue": 0.78,
         }
 
+        unfunded_background = {
+            "red": 1.0,
+            "green": 0.93,
+            "blue": 0.72,
+        }
+
         for row_index, row in enumerate(
             values[1:],
             start=1,
@@ -1070,6 +1077,8 @@ class SheetsClient:
 
             if status == "PREVIEW READY":
                 background = ready_background
+            elif status == "PREVIEW UNFUNDED":
+                background = unfunded_background
             elif status in {
                 "BLOCKED BY MANIPULATION",
                 "BLOCKED BY EARLIER QUICK FLIP",
@@ -3769,6 +3778,7 @@ class SheetsClient:
 
         display_statuses = {
             "PREVIEW READY",
+            "PREVIEW UNFUNDED",
             "BLOCKED BY MANIPULATION",
             "BLOCKED BY EARLIER QUICK FLIP",
             "PREVIEW FAILED",

@@ -14,6 +14,7 @@ def account(
     position_exposure: float = 0.0,
     open_buy_order_exposure: float = 0.0,
     data_is_current: bool = True,
+    protected_symbols: frozenset[str] = frozenset(),
 ) -> WebullAccountState:
     return WebullAccountState(
         account_type=account_type,
@@ -21,6 +22,7 @@ def account(
         position_exposure=position_exposure,
         open_buy_order_exposure=open_buy_order_exposure,
         data_is_current=data_is_current,
+        protected_symbols=protected_symbols,
     )
 
 
@@ -30,9 +32,10 @@ def proposal(
     quantity: int = 10,
     limit_price: float = 25.0,
     manually_approved: bool = True,
+    symbol: str = "TEST",
 ) -> WebullOrderProposal:
     return WebullOrderProposal(
-        symbol="TEST",
+        symbol=symbol,
         side=side,
         quantity=quantity,
         limit_price=limit_price,
@@ -119,6 +122,18 @@ def test_available_cash_is_enforced():
     assert decision.reason == (
         "INSUFFICIENT_AVAILABLE_CASH"
     )
+
+
+def test_personal_holding_symbol_is_rejected():
+    decision = WebullSafetyGate.evaluate(
+        account=account(
+            protected_symbols=frozenset({"BBAI"}),
+        ),
+        proposal=proposal(symbol="bbai"),
+    )
+
+    assert not decision.allowed
+    assert decision.reason == "PERSONAL_HOLDING_SYMBOL"
 
 
 def test_open_orders_count_toward_exposure():

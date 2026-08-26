@@ -22,21 +22,22 @@ class CapitalAllocationPlan:
     method: str = "EQUAL_WEIGHT_CASH_SAFE"
 
 
-def build_preview_exposure_ceiling(
+def build_cash_safe_exposure_ceiling(
     account: WebullAccountState,
     *,
     deployment_fraction: float,
 ) -> float:
     """
-    Return the absolute exposure ceiling used only for preview
-    recommendations.
+    Return the absolute bot-managed exposure ceiling.
 
     New preview capital is limited to the configured fraction of
     the smaller of verified available cash and reported buying
     power. Existing real account exposure is added back to the
     absolute ceiling so it is not deducted twice.
 
-    Real-order safety limits are separate.
+    Personal holdings are excluded from current_total_exposure
+    by the account snapshot and therefore do not consume this
+    bot-managed ceiling.
     """
     if not 0 < deployment_fraction <= 1:
         raise ValueError(
@@ -69,6 +70,18 @@ def build_preview_exposure_ceiling(
         account.current_total_exposure
         + new_capital_allowance,
         2,
+    )
+
+
+def build_preview_exposure_ceiling(
+    account: WebullAccountState,
+    *,
+    deployment_fraction: float,
+) -> float:
+    """Compatibility wrapper for preview callers."""
+    return build_cash_safe_exposure_ceiling(
+        account,
+        deployment_fraction=deployment_fraction,
     )
 
 

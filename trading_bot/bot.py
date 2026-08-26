@@ -1561,7 +1561,10 @@ class TradingBot:
             if (
                 not isinstance(preview, dict)
                 or preview.get("status")
-                != "PREVIEW READY"
+                not in {
+                    "PREVIEW READY",
+                    "PREVIEW UNFUNDED",
+                }
             ):
                 continue
 
@@ -1595,7 +1598,7 @@ class TradingBot:
                     "recommendedAllocation",
                     "",
                 ),
-                "status": "PREVIEW READY",
+                "status": preview.get("status"),
             })
 
         for preview in getattr(
@@ -1606,7 +1609,10 @@ class TradingBot:
             if (
                 not isinstance(preview, dict)
                 or preview.get("status")
-                != "PREVIEW READY"
+                not in {
+                    "PREVIEW READY",
+                    "PREVIEW UNFUNDED",
+                }
             ):
                 continue
 
@@ -1659,7 +1665,7 @@ class TradingBot:
                     "recommendedAllocation",
                     "",
                 ),
-                "status": "PREVIEW READY",
+                "status": preview.get("status"),
             })
 
         ready_qf_symbols = {
@@ -1676,8 +1682,10 @@ class TradingBot:
             )
             if (
                 isinstance(preview, dict)
-                and preview.get("status")
-                == "PREVIEW READY"
+                and preview.get("status") in {
+                    "PREVIEW READY",
+                    "PREVIEW UNFUNDED",
+                }
             )
         }
 
@@ -3215,6 +3223,20 @@ class TradingBot:
 
                     self._notify_quick_flip_preview(
                         preview
+                    )
+                elif (
+                    preview.get("status")
+                    == "PREVIEW UNFUNDED"
+                ):
+                    print(
+                        f"{symbol}: QUICK FLIP WEBULL "
+                        "PREVIEW UNFUNDED · "
+                        f"{preview['quantity']} share · "
+                        "estimated cost "
+                        f"${preview['estimatedCost']:.2f} · "
+                        "additional cash required "
+                        f"${preview['requiredAdditionalCash']:.2f} · "
+                        "NOT ORDERABLE · NOT SUBMITTED"
                     )
                 else:
                     print(
@@ -5209,6 +5231,16 @@ class TradingBot:
                         "fee "
                         f"${preview['estimatedTransactionFee']:.2f} · "
                         "NOT SUBMITTED"
+                    )
+                elif status == "PREVIEW UNFUNDED":
+                    print(
+                        f"{symbol}: PREVIEW UNFUNDED · "
+                        f"{preview['quantity']} share · "
+                        "estimated cost "
+                        f"${preview['estimatedCost']:.2f} · "
+                        "additional cash required "
+                        f"${preview['requiredAdditionalCash']:.2f} · "
+                        "NOT ORDERABLE · NOT SUBMITTED"
                     )
                 else:
                     print(
