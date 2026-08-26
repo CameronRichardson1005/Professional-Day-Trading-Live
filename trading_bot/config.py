@@ -1,4 +1,5 @@
 import os
+import re
 from math import isfinite
 from pathlib import Path
 
@@ -179,6 +180,27 @@ WEBULL_CAPITAL_DEPLOYMENT_FRACTION = float(
         "0.90",
     )
 )
+
+WEBULL_PERSONAL_HOLDING_SYMBOLS = frozenset(
+    symbol.strip().upper()
+    for symbol in os.getenv(
+        "WEBULL_PERSONAL_HOLDING_SYMBOLS",
+        "",
+    ).split(",")
+    if symbol.strip()
+)
+
+for personal_holding_symbol in (
+    WEBULL_PERSONAL_HOLDING_SYMBOLS
+):
+    if re.fullmatch(
+        r"[A-Z0-9.-]+",
+        personal_holding_symbol,
+    ) is None:
+        raise RuntimeError(
+            "WEBULL_PERSONAL_HOLDING_SYMBOLS contains "
+            "an invalid symbol."
+        )
 
 WEBULL_PREVIEW_MAX_POSITION_VALUE = float(
     os.getenv(

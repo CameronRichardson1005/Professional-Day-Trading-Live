@@ -15,6 +15,16 @@ def test_status_colours():
     assert SheetsClient._status_colour("ordinary text") is None
 
 
+def test_unfunded_preview_uses_amber_status_colour():
+    assert SheetsClient._status_colour(
+        "PREVIEW UNFUNDED"
+    ) == {
+        "red": 1.0,
+        "green": 0.93,
+        "blue": 0.72,
+    }
+
+
 def test_status_colour_is_case_insensitive():
     assert (
         SheetsClient._status_colour("preview ready")

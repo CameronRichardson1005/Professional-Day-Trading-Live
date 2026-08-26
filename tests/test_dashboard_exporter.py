@@ -415,6 +415,41 @@ def test_invest_symbol_exports_webull_preview():
     assert preview["estimatedTransactionFee"] == 0.0
 
 
+def test_unfunded_preview_exports_orderability_metadata():
+    stock = complete_stock()
+    stock.webull_preview = {
+        "status": "PREVIEW UNFUNDED",
+        "submitted": False,
+        "symbol": "OPEN",
+        "quantity": 1,
+        "limitBuy": 4.25,
+        "target": 4.60,
+        "tradingStopLoss": 4.10,
+        "estimatedPositionValue": 4.25,
+        "orderable": False,
+        "brokerPreviewRequested": False,
+        "requiredAdditionalCash": 2.54,
+        "safetyReason": "INSUFFICIENT_AVAILABLE_CASH",
+    }
+
+    payload = DashboardExporter.build_payload(
+        date_str="2026-08-25",
+        source="LIVE_MANIPULATION",
+        stocks={"OPEN": stock},
+        processed_bars={"OPEN": 15},
+    )
+
+    preview = payload["symbols"][0]["webullPreview"]
+
+    assert preview["status"] == "PREVIEW UNFUNDED"
+    assert preview["orderable"] is False
+    assert preview["brokerPreviewRequested"] is False
+    assert preview["requiredAdditionalCash"] == 2.54
+    assert preview["safetyReason"] == (
+        "INSUFFICIENT_AVAILABLE_CASH"
+    )
+
+
 def test_no_invest_symbol_does_not_export_webull_preview():
     stock = Stock(symbol="RIVN")
     stock.signal = "NO INVEST"

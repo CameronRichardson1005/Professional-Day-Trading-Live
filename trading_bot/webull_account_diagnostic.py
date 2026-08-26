@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from .capital_allocator import (
+    build_cash_safe_exposure_ceiling,
+)
 from .config import (
-    WEBULL_MAX_TOTAL_EXPOSURE_DOLLARS,
-    WEBULL_OPERATIONAL_EXPOSURE_CAP_DOLLARS,
+    WEBULL_CAPITAL_DEPLOYMENT_FRACTION,
     WEBULL_ORDER_SUBMISSION_ENABLED,
     WEBULL_REQUIRE_MANUAL_APPROVAL,
 )
@@ -16,19 +18,17 @@ from .webull_safety import WebullAccountState
 def format_account_diagnostic(
     state: WebullAccountState,
 ) -> str:
-    remaining_operational = round(
-        max(
-            0.0,
-            WEBULL_OPERATIONAL_EXPOSURE_CAP_DOLLARS
-            - state.current_total_exposure,
+    dynamic_ceiling = build_cash_safe_exposure_ceiling(
+        state,
+        deployment_fraction=(
+            WEBULL_CAPITAL_DEPLOYMENT_FRACTION
         ),
-        2,
     )
 
-    remaining_hard = round(
+    remaining_allowance = round(
         max(
             0.0,
-            WEBULL_MAX_TOTAL_EXPOSURE_DOLLARS
+            dynamic_ceiling
             - state.current_total_exposure,
         ),
         2,
@@ -38,7 +38,7 @@ def format_account_diagnostic(
         state.data_is_current
         and state.account_type.strip().upper() == "CASH"
         and state.available_cash > 0
-        and remaining_operational > 0
+        and remaining_allowance > 0
     )
 
     lines = [
@@ -47,32 +47,44 @@ def format_account_diagnostic(
         f"Account type: {state.account_type}",
         f"Available cash: ${state.available_cash:,.2f}",
         (
-            "Position exposure: "
+            "Bot-managed position exposure: "
             f"${state.position_exposure:,.2f}"
         ),
         (
-            "Open-buy exposure: "
+            "Bot-managed open-buy exposure: "
             f"${state.open_buy_order_exposure:,.2f}"
         ),
         (
-            "Current total exposure: "
+            "Current bot-managed exposure: "
             f"${state.current_total_exposure:,.2f}"
         ),
         (
-            "Operational exposure cap: "
-            f"${WEBULL_OPERATIONAL_EXPOSURE_CAP_DOLLARS:,.2f}"
+            "Personal position exposure: "
+            f"${state.personal_position_exposure:,.2f}"
         ),
         (
-            "Hard exposure cap: "
-            f"${WEBULL_MAX_TOTAL_EXPOSURE_DOLLARS:,.2f}"
+            "Personal open-buy exposure: "
+            f"${state.personal_open_buy_order_exposure:,.2f}"
         ),
         (
-            "Remaining operational allowance: "
-            f"${remaining_operational:,.2f}"
+            "Broker total exposure: "
+            f"${state.broker_total_exposure:,.2f}"
         ),
         (
-            "Remaining hard-cap allowance: "
-            f"${remaining_hard:,.2f}"
+            "Protected personal symbols: "
+            + (
+                ", ".join(sorted(state.protected_symbols))
+                if state.protected_symbols
+                else "None"
+            )
+        ),
+        (
+            "Dynamic 90% bot ceiling: "
+            f"${dynamic_ceiling:,.2f}"
+        ),
+        (
+            "Remaining bot allowance: "
+            f"${remaining_allowance:,.2f}"
         ),
         (
             "Account data current: "

@@ -1,4 +1,5 @@
 from trading_bot.capital_allocator import (
+    build_cash_safe_exposure_ceiling,
     build_equal_weight_capital_plan,
 )
 from trading_bot.webull_account_parser import (
@@ -174,3 +175,16 @@ def test_ninety_percent_daily_deployment_limit():
     assert result.deployable_cash == 360.0
     assert result.deployable_pool == 360.0
     assert result.per_candidate_budget == 180.0
+
+
+def test_cash_safe_ceiling_adds_ninety_percent_cash_to_bot_exposure():
+    ceiling = build_cash_safe_exposure_ceiling(
+        account(
+            cash=200.0,
+            buying_power=200.0,
+            exposure=300.0,
+        ),
+        deployment_fraction=0.90,
+    )
+
+    assert ceiling == 480.0

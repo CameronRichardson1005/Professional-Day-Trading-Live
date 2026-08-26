@@ -22,12 +22,31 @@ class WebullAccountState:
     open_buy_order_exposure: float
     data_is_current: bool = True
     buying_power: float | None = None
+    personal_position_exposure: float = 0.0
+    personal_open_buy_order_exposure: float = 0.0
+    protected_symbols: frozenset[str] = frozenset()
 
     @property
     def current_total_exposure(self) -> float:
         return round(
             self.position_exposure
             + self.open_buy_order_exposure,
+            2,
+        )
+
+    @property
+    def personal_total_exposure(self) -> float:
+        return round(
+            self.personal_position_exposure
+            + self.personal_open_buy_order_exposure,
+            2,
+        )
+
+    @property
+    def broker_total_exposure(self) -> float:
+        return round(
+            self.current_total_exposure
+            + self.personal_total_exposure,
             2,
         )
 
@@ -137,6 +156,18 @@ class WebullSafetyGate:
                 "INVALID_OPEN_BUY_ORDER_EXPOSURE"
             )
 
+        if not isfinite(account.personal_position_exposure):
+            return reject(
+                "INVALID_PERSONAL_POSITION_EXPOSURE"
+            )
+
+        if not isfinite(
+            account.personal_open_buy_order_exposure
+        ):
+            return reject(
+                "INVALID_PERSONAL_OPEN_BUY_ORDER_EXPOSURE"
+            )
+
         account_type = (
             account.account_type.strip().upper()
         )
@@ -154,6 +185,11 @@ class WebullSafetyGate:
             return reject("MARGIN_FORBIDDEN")
 
         side = proposal.side.strip().upper()
+
+        symbol = proposal.symbol.strip().upper()
+
+        if symbol in account.protected_symbols:
+            return reject("PERSONAL_HOLDING_SYMBOL")
 
         if side != "BUY":
             if not WEBULL_ALLOW_SHORT_SELLING:

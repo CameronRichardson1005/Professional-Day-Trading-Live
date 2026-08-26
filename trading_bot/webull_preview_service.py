@@ -116,6 +116,181 @@ class WebullPreviewService:
             2,
         )
 
+    def _unfunded_or_blocked_preview(
+        self,
+        *,
+        stock: Stock,
+        account: WebullAccountState,
+        client: WebullPreviewClient,
+        preview_safety_ceiling: float,
+        allocation_plan: Any,
+    ) -> dict[str, Any]:
+        request = client.build_request(
+            stock,
+            max_position_value=float(stock.limit_buy),
+        )
+        proposal = WebullOrderProposal(
+            symbol=request.symbol,
+            side="BUY",
+            quantity=request.quantity,
+            limit_price=request.limit_price,
+            manually_approved=False,
+        )
+        informational_validation_ceiling = max(
+            preview_safety_ceiling,
+            round(
+                account.current_total_exposure
+                + request.estimated_position_value,
+                2,
+            ),
+        )
+        safety = WebullSafetyGate.evaluate(
+            account=account,
+            proposal=proposal,
+            require_manual_approval=False,
+            operational_cap_override=(
+                informational_validation_ceiling
+            ),
+            hard_cap_override=(
+                informational_validation_ceiling
+            ),
+        )
+
+        funding_reasons = {
+            "INSUFFICIENT_AVAILABLE_CASH",
+            "HARD_EXPOSURE_CAP_EXCEEDED",
+            "OPERATIONAL_EXPOSURE_CAP_EXCEEDED",
+        }
+
+        if (
+            not safety.allowed
+            and safety.reason not in funding_reasons
+        ):
+            return self._failure(
+                stock,
+                (
+                    "Webull safety gate rejected the "
+                    f"preview: {safety.reason}"
+                ),
+                reason=safety.reason,
+            )
+
+        if (
+            request.estimated_position_value
+            > account.available_cash
+        ):
+            informational_reason = (
+                "INSUFFICIENT_AVAILABLE_CASH"
+            )
+        elif (
+            request.estimated_position_value
+            > max(
+                0.0,
+                preview_safety_ceiling
+                - account.current_total_exposure,
+            )
+        ):
+            informational_reason = (
+                "DEPLOYMENT_RESERVE_LIMIT"
+            )
+        else:
+            informational_reason = (
+                "INSUFFICIENT_POLICY_ALLOCATION"
+            )
+
+        preview = {
+            "status": "PREVIEW UNFUNDED",
+            "submitted": False,
+            "symbol": request.symbol,
+            "side": "BUY",
+            "quantity": request.quantity,
+            "limitBuy": request.limit_price,
+            "target": request.target_price,
+            "tradingStopLoss": (
+                request.trading_stop_loss
+            ),
+            "riskPerShare": request.risk_per_share,
+            "plannedRisk": request.planned_risk,
+            "estimatedPositionValue": (
+                request.estimated_position_value
+            ),
+            "proposedExposure": (
+                request.estimated_position_value
+            ),
+            "maxPositionValue": (
+                request.max_position_value
+            ),
+            "sizingConstraint": (
+                request.sizing_constraint
+            ),
+            "estimatedCost": (
+                request.estimated_position_value
+            ),
+            "estimatedTransactionFee": 0.0,
+            "currency": "USD",
+            "strategyName": stock.strategy_name or None,
+            "rewardRisk": stock.reward_risk,
+            "confirmationTime": (
+                stock.confirmation_time or None
+            ),
+            "retracementPrice": stock.retracement_price,
+            "impulseAtrMultiple": (
+                stock.impulse_atr_multiple
+            ),
+            "pullbackVolumeRatio": (
+                stock.pullback_volume_ratio
+            ),
+            "safetyAllowed": False,
+            "safetyReason": informational_reason,
+            "manualApprovalRequired": (
+                WEBULL_REQUIRE_MANUAL_APPROVAL
+            ),
+            "manualApprovalGranted": False,
+            "orderable": False,
+            "brokerPreviewRequested": False,
+            "availableCashBeforePreview": (
+                account.available_cash
+            ),
+            "currentExposure": (
+                account.current_total_exposure
+            ),
+            "projectedExposure": round(
+                account.current_total_exposure
+                + request.estimated_position_value,
+                2,
+            ),
+            "hardExposureCap": preview_safety_ceiling,
+            "operationalExposureCap": (
+                preview_safety_ceiling
+            ),
+            "requiredAdditionalCash": round(
+                max(
+                    0.0,
+                    request.estimated_position_value
+                    - account.available_cash,
+                ),
+                2,
+            ),
+            "recommendedAllocation": 0.0,
+            "allocationWeight": 0.0,
+            "safeCapitalBase": (
+                allocation_plan.safe_capital_base
+            ),
+            "deployableCapitalPool": (
+                allocation_plan.deployable_pool
+            ),
+            "capitalAllocationMethod": (
+                allocation_plan.method
+            ),
+            "error": (
+                "Informational one-share preview only; "
+                "verified cash cannot currently fund it."
+            ),
+        }
+
+        stock.webull_preview = preview
+        return preview
+
     def _persist_ready_previews(
         self,
         previews: list[dict[str, Any]],
@@ -560,14 +735,34 @@ class WebullPreviewService:
                     # The committed policy intentionally gives
                     # non-funded candidates zero preview capital.
                     if policy_budget <= 0:
+                        required_cost = round(
+                            float(stock.limit_buy),
+                            4,
+                        )
+
+                        if (
+                            allocation_plan.deployable_pool
+                            < required_cost
+                        ):
+                            results.append(
+                                self._unfunded_or_blocked_preview(
+                                    stock=stock,
+                                    account=working_account,
+                                    client=client,
+                                    preview_safety_ceiling=(
+                                        preview_safety_ceiling
+                                    ),
+                                    allocation_plan=(
+                                        allocation_plan
+                                    ),
+                                )
+                            )
+                            continue
+
                         if (
                             stock.symbol
                             in whole_share_unaffordable_symbols
                         ):
-                            required_cost = round(
-                                float(stock.limit_buy),
-                                4,
-                            )
                             results.append(
                                 self._failure(
                                     stock,
@@ -625,6 +820,22 @@ class WebullPreviewService:
                     remaining_allowance,
                     policy_budget,
                 )
+
+                if recommended_allocation < float(
+                    stock.limit_buy
+                ):
+                    results.append(
+                        self._unfunded_or_blocked_preview(
+                            stock=stock,
+                            account=working_account,
+                            client=client,
+                            preview_safety_ceiling=(
+                                preview_safety_ceiling
+                            ),
+                            allocation_plan=allocation_plan,
+                        )
+                    )
+                    continue
 
                 if recommended_allocation <= 0:
                     continue
