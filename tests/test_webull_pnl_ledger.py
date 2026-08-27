@@ -378,3 +378,190 @@ def test_commit_rejects_closed_trade_before_it_opened(tmp_path):
             invalid,
             expected_generation=None,
         )
+
+
+def test_commit_returns_committed_state_when_parent_fsync_fails_after_replace(
+    monkeypatch,
+    tmp_path,
+):
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    next_state = verified_state(generation=2)
+    original_fsync = ledger_module.os.fsync
+    calls = 0
+
+    def fail_parent_fsync(descriptor):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("simulated parent fsync failure")
+        original_fsync(descriptor)
+
+    monkeypatch.setattr(ledger_module.os, "fsync", fail_parent_fsync)
+
+    assert store.commit(next_state, expected_generation=1) == next_state
+
+    monkeypatch.setattr(ledger_module.os, "fsync", original_fsync)
+    assert store.load() == next_state
+
+
+def test_commit_returns_committed_state_when_unlock_fails_after_replace(
+    monkeypatch,
+    tmp_path,
+):
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    next_state = verified_state(generation=2)
+    original_flock = ledger_module.flock
+
+    def fail_unlock(descriptor, operation):
+        if operation == ledger_module.LOCK_UN:
+            raise OSError("simulated unlock failure")
+        original_flock(descriptor, operation)
+
+    monkeypatch.setattr(ledger_module, "flock", fail_unlock)
+
+    assert store.commit(next_state, expected_generation=1) == next_state
+
+    monkeypatch.setattr(ledger_module, "flock", original_flock)
+    assert store.load() == next_state
+
+
+def test_commit_returns_committed_state_when_lock_close_fails_after_replace(
+    monkeypatch,
+    tmp_path,
+):
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    next_state = verified_state(generation=2)
+    original_fdopen = ledger_module.os.fdopen
+
+    class CloseFailingLockFile:
+        def __init__(self, file):
+            self._file = file
+
+        def __getattr__(self, name):
+            return getattr(self._file, name)
+
+        def close(self):
+            self._file.close()
+            raise OSError("simulated lock close failure")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fail_lock_close(descriptor, mode, *args, **kwargs):
+        file = original_fdopen(descriptor, mode, *args, **kwargs)
+        if mode == "a+b":
+            return CloseFailingLockFile(file)
+        return file
+
+    monkeypatch.setattr(ledger_module.os, "fdopen", fail_lock_close)
+
+    assert store.commit(next_state, expected_generation=1) == next_state
+
+    monkeypatch.setattr(ledger_module.os, "fdopen", original_fdopen)
+    assert store.load() == next_state
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"total_quantity": 0.0000004, "filled_quantity": 0.0000004},
+        {"limit_price": 0.00004},
+    ],
+)
+def test_commit_rejects_required_positive_values_that_round_to_zero(
+    changes,
+    tmp_path,
+):
+    state = verified_state()
+    invalid = replace(
+        state,
+        orders=(replace(state.orders[0], **changes),),
+    )
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        WebullPnlLedgerStore(tmp_path / "pnl.json").commit(
+            invalid,
+            expected_generation=None,
+        )
+
+
+@pytest.mark.parametrize("oversized", [10 ** 1000])
+def test_commit_maps_oversized_numeric_conversion_to_stable_error(
+    oversized,
+    tmp_path,
+):
+    state = verified_state()
+    invalid = replace(
+        state,
+        orders=(replace(state.orders[0], total_quantity=oversized),),
+    )
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        WebullPnlLedgerStore(tmp_path / "pnl.json").commit(
+            invalid,
+            expected_generation=None,
+        )
+
+
+def test_load_maps_oversized_numeric_conversion_to_stable_error(tmp_path):
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    payload["state"]["orders"][0]["total_quantity"] = 10 ** 1000
+    store.path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        store.load()
+
+
+def test_load_rejects_duplicate_top_level_json_members(tmp_path):
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    store.path.write_text(
+        '{"version": 1, "version": 1, "state": '
+        + json.dumps(payload["state"])
+        + "}",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        store.load()
+
+
+def test_load_rejects_duplicate_nested_json_members(tmp_path):
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    encoded = store.path.read_text(encoding="utf-8")
+    store.path.write_text(
+        encoded.replace(
+            '"generation": 1,',
+            '"generation": 1, "generation": 1,',
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        store.load()

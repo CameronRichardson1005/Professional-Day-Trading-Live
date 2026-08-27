@@ -146,15 +146,16 @@ def _number(
         raise _invalid()
     try:
         normalized = float(value)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError) as error:
         raise _invalid() from error
     if not isfinite(normalized):
         raise _invalid()
-    if positive and normalized <= 0:
+    rounded = round(normalized, places)
+    if positive and rounded <= 0:
         raise _invalid()
-    if nonnegative and normalized < 0:
+    if nonnegative and rounded < 0:
         raise _invalid()
-    return round(normalized, places)
+    return rounded
 
 
 def _optional_number(value: object, *, places: int) -> float | None:
@@ -504,6 +505,17 @@ def _reject_json_constant(_value: str) -> None:
     raise ValueError("non-standard JSON number")
 
 
+def _reject_duplicate_json_members(
+    pairs: list[tuple[str, object]],
+) -> dict[str, object]:
+    payload: dict[str, object] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise ValueError("duplicate JSON member")
+        payload[key] = value
+    return payload
+
+
 class WebullPnlLedgerStore:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
@@ -512,22 +524,47 @@ class WebullPnlLedgerStore:
 
     @contextmanager
     def _locked(self, *, exclusive: bool) -> Iterator[None]:
+        lock_file: Any | None = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
             os.fchmod(descriptor, 0o600)
-            with os.fdopen(descriptor, "a+b") as lock_file:
-                flock(lock_file.fileno(), LOCK_EX if exclusive else LOCK_SH)
-                try:
-                    yield
-                finally:
-                    flock(lock_file.fileno(), LOCK_UN)
-        except WebullPnlLedgerError:
-            raise
+            lock_file = os.fdopen(descriptor, "a+b")
+            flock(lock_file.fileno(), LOCK_EX if exclusive else LOCK_SH)
         except OSError as error:
+            if lock_file is not None:
+                try:
+                    lock_file.close()
+                except OSError:
+                    pass
             raise WebullPnlLedgerError(
                 "PNL_LEDGER_PERSISTENCE_FAILED"
             ) from error
+
+        completed = False
+        failed = False
+        try:
+            yield
+        except BaseException:
+            failed = True
+            raise
+        else:
+            completed = True
+        finally:
+            cleanup_error: OSError | None = None
+            try:
+                flock(lock_file.fileno(), LOCK_UN)
+            except OSError as error:
+                cleanup_error = error
+            try:
+                lock_file.close()
+            except OSError as error:
+                if cleanup_error is None:
+                    cleanup_error = error
+            if cleanup_error is not None and not completed and not failed:
+                raise WebullPnlLedgerError(
+                    "PNL_LEDGER_PERSISTENCE_FAILED"
+                ) from cleanup_error
 
     def _load_unlocked(self) -> WebullPnlLedgerState | None:
         if not self.path.exists():
@@ -536,6 +573,7 @@ class WebullPnlLedgerStore:
             payload = json.loads(
                 self.path.read_text(encoding="utf-8"),
                 parse_constant=_reject_json_constant,
+                object_pairs_hook=_reject_duplicate_json_members,
             )
             _reject_sensitive_keys(payload)
             top = _object(payload, _TOP_LEVEL_FIELDS)
@@ -580,9 +618,9 @@ class WebullPnlLedgerStore:
                     self.temp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            raise WebullPnlLedgerError(
-                "PNL_LEDGER_PERSISTENCE_FAILED"
-            ) from error
+                raise WebullPnlLedgerError(
+                    "PNL_LEDGER_PERSISTENCE_FAILED"
+                ) from error
         finally:
             if directory_descriptor is not None:
                 try:
