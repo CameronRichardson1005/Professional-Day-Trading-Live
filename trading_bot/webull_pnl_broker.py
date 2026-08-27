@@ -69,8 +69,15 @@ class _ParsedPnlOrder:
     identity: tuple[object, ...]
 
 
+def _is_missing(value: object) -> bool:
+    return value is None or (
+        isinstance(value, str)
+        and value == ""
+    )
+
+
 def _required_text(value: object, code: str) -> str:
-    if value is None:
+    if _is_missing(value):
         raise WebullPnlBrokerError(code)
 
     text = str(value).strip()
@@ -99,7 +106,7 @@ def _finite_number(value: object) -> float:
 
 def _optional_limit_price(order: dict[str, object]) -> float | None:
     value = order.get("limit_price")
-    if value in {None, ""}:
+    if _is_missing(value):
         return None
 
     price = _finite_number(value)
@@ -198,7 +205,10 @@ def _parse_order(
 
     filled_price_value = order.get("filled_price")
     filled_time_value = order.get("filled_time")
-    if filled_price_value in {None, ""} or filled_time_value in {None, ""}:
+    if (
+        _is_missing(filled_price_value)
+        or _is_missing(filled_time_value)
+    ):
         raise WebullPnlBrokerError("PNL_HISTORY_FILL_INCOMPLETE")
 
     filled_price = _finite_number(filled_price_value)
@@ -363,6 +373,7 @@ class WebullPnlBrokerReader:
     ) -> list[object]:
         history: list[object] = []
         cursor: str | None = None
+        emitted_cursors: set[str] = set()
         known_orders: dict[str, WebullPnlOrderSnapshot] = {}
 
         for _ in range(self._max_pages):
@@ -397,10 +408,11 @@ class WebullPnlBrokerReader:
                     )
                 known_orders[order.order_key] = order
             next_cursor = self._page_cursor(page)
-            if next_cursor == cursor:
+            if next_cursor in emitted_cursors:
                 raise WebullPnlBrokerError("PNL_HISTORY_CURSOR_STALLED")
 
             history.extend(page)
+            emitted_cursors.add(next_cursor)
             cursor = next_cursor
 
         raise WebullPnlBrokerError("PNL_HISTORY_PAGINATION_INCOMPLETE")

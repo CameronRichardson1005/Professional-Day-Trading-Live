@@ -296,6 +296,50 @@ def test_reader_rejects_contradictory_boundary_duplicate():
         ).get_snapshot(start_date="2026-08-01", end_date="2026-08-27")
 
 
+def test_reader_rejects_a_cursor_that_cycles_to_an_earlier_page():
+    """Fails if pagination revisits a prior cursor after advancing."""
+    with pytest.raises(
+        WebullPnlBrokerError,
+        match="^PNL_HISTORY_CURSOR_STALLED$",
+    ):
+        WebullPnlBrokerReader(
+            trade_client=trade_client(
+                pages=[
+                    FakeResponse([order_group(1)]),
+                    FakeResponse([order_group(2)]),
+                    FakeResponse([order_group(1)]),
+                ],
+            ),
+            max_pages=3,
+        ).get_snapshot(start_date="2026-08-01", end_date="2026-08-27")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("limit_price", []),
+        ("limit_price", {}),
+        ("filled_price", []),
+        ("filled_price", {}),
+        ("filled_time", []),
+        ("filled_time", {}),
+    ],
+)
+def test_history_rejects_container_numeric_values_with_a_stable_code(
+    field,
+    value,
+):
+    """Fails if broker containers escape strict numeric validation."""
+    payload = valid_positive_fill_payload()
+    payload[0]["orders"][0][field] = value
+
+    with pytest.raises(
+        WebullPnlBrokerError,
+        match="^PNL_HISTORY_NUMBER_INVALID$",
+    ):
+        parse_webull_pnl_orders(payload)
+
+
 def test_reader_exposes_only_snapshot_acquisition():
     """Fails if the strict P&L reader gains an order-action surface."""
     reader = WebullPnlBrokerReader(trade_client=trade_client(pages=[]))
