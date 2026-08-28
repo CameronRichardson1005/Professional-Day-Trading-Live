@@ -64,7 +64,7 @@ def test_success_writes_status_positions_and_optional_daily_snapshot():
         "target_date": "2026-08-27", "final_mark": True,
     }]
     assert [name for name, _ in bot.trading_sheets.calls] == [
-        "status", "positions", "daily",
+        "positions", "daily", "status",
     ]
 
 
@@ -76,7 +76,7 @@ def test_success_without_daily_snapshot_writes_status_and_positions_only():
         reconciler=FakeReconciler(result(daily=False)),
     )
     assert [name for name, _ in bot.trading_sheets.calls] == [
-        "status", "positions",
+        "positions", "status",
     ]
 
 
@@ -88,6 +88,45 @@ def test_failed_reconciliation_writes_status_only():
         reconciler=FakeReconciler(result(verified=False, daily=False)),
     )
     assert [name for name, _ in bot.trading_sheets.calls] == ["status"]
+
+
+def test_reconciler_exception_replaces_stale_status_with_review_required():
+    bot = make_bot()
+
+    class FailingReconciler:
+        def reconcile(self, **kwargs):
+            raise RuntimeError("approvalToken=secret")
+
+    returned = bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=True,
+        reconciler=FailingReconciler(),
+    )
+
+    assert returned.verified is False
+    assert [name for name, _ in bot.trading_sheets.calls] == ["status"]
+    assert bot.trading_sheets.calls[0][1]["outcome"] == "REVIEW_REQUIRED"
+
+
+def test_verified_result_without_state_fails_closed_to_status_only():
+    bot = make_bot()
+    malformed = WebullPnlReconciliationResult(
+        verified=True,
+        outcome="VERIFIED",
+        state=None,
+        daily_snapshot=None,
+    )
+
+    returned = bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=True,
+        reconciler=FakeReconciler(malformed),
+    )
+
+    assert returned.verified is False
+    assert returned.outcome == "REVIEW_REQUIRED"
+    assert [name for name, _ in bot.trading_sheets.calls] == ["status"]
+    assert bot.trading_sheets.calls[0][1]["outcome"] == "REVIEW_REQUIRED"
 
 
 def test_startup_runs_once_only_when_enabled(monkeypatch):

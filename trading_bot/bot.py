@@ -2035,44 +2035,64 @@ class TradingBot:
             reconciler: WebullPnlReconciler | None = None,
     ) -> WebullPnlReconciliationResult:
         """Reconcile read-only Webull truth and project only verified results."""
-        result = None
         checked_at = datetime.now(UTC)
         try:
             self.initialise_trading_sheets()
-            if self.trading_sheets is None:
-                return self._webull_pnl_review_result()
+        except Exception:
+            return self._webull_pnl_review_result()
+        if self.trading_sheets is None:
+            return self._webull_pnl_review_result()
+
+        try:
             active = reconciler or self._build_webull_pnl_reconciler()
-            result = active.reconcile(
+            candidate = active.reconcile(
                 target_date=date_str,
                 final_mark=final_mark,
             )
-            if not isinstance(result, WebullPnlReconciliationResult):
-                return self._webull_pnl_review_result()
+        except Exception:
+            candidate = self._webull_pnl_review_result()
 
+        if not isinstance(candidate, WebullPnlReconciliationResult):
+            candidate = self._webull_pnl_review_result()
+        elif candidate.verified and (
+            candidate.state is None or candidate.outcome != "VERIFIED"
+        ):
+            candidate = self._webull_pnl_review_result(candidate.state)
+        elif not candidate.verified and candidate.outcome == "VERIFIED":
+            candidate = self._webull_pnl_review_result(candidate.state)
+
+        def write_status(value: WebullPnlReconciliationResult) -> None:
             generation = (
-                None if result.state is None else result.state.generation
+                None if value.state is None else value.state.generation
             )
             self.trading_sheets.write_webull_pnl_reconciliation_status(
                 date_str=date_str,
                 checked_at=checked_at,
-                outcome=result.outcome,
+                outcome=value.outcome,
                 last_verified_generation=generation,
             )
-            if not result.verified or result.state is None:
-                return result
+
+        try:
+            if not candidate.verified:
+                write_status(candidate)
+                return candidate
             self.trading_sheets.write_webull_pnl_positions(
                 date_str=date_str,
-                trades=result.state.trades,
+                trades=candidate.state.trades,
             )
-            if result.daily_snapshot is not None:
+            if candidate.daily_snapshot is not None:
                 self.trading_sheets.write_webull_pnl_daily_snapshot(
-                    result.daily_snapshot
+                    candidate.daily_snapshot
                 )
-            return result
+            write_status(candidate)
+            return candidate
         except Exception:
-            return self._webull_pnl_review_result(
-                None if result is None else result.state
-            )
+            failed = self._webull_pnl_review_result(candidate.state)
+            try:
+                write_status(failed)
+            except Exception:
+                pass
+            return failed
 
     def _run_webull_pnl_startup(self, date_str: str) -> None:
         if not WEBULL_PNL_LEDGER_ENABLED:
