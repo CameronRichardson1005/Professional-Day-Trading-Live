@@ -279,23 +279,27 @@ def _fill_events(
     return tuple(sorted(events, key=lambda event: (event.filled_at, event.order_key)))
 
 
-def _preview_metadata(
-    event: _FillEvent,
+def match_webull_buy_to_preview(
     order: WebullPnlOrderSnapshot,
     previews: tuple[dict, ...],
-) -> tuple[str | None, float | None, float | None, str]:
+) -> tuple[str, str | None, float | None, float | None]:
+    """Match a broker BUY only from exact durable preview evidence."""
+    if (
+        not isinstance(order, WebullPnlOrderSnapshot)
+        or order.side != "BUY"
+        or not isinstance(previews, tuple)
+    ):
+        raise _error("MALFORMED_PREVIEW_EVIDENCE")
     candidates = []
-    for preview in previews:
-        if not isinstance(preview, dict):
-            raise _error("MALFORMED_PREVIEW_EVIDENCE")
-        symbol = preview.get("symbol")
+    for raw_preview in previews:
         try:
-            price = float(preview.get("limitPrice"))
-            quantity = float(preview.get("quantity"))
+            preview = WebullPreviewStore._validate_preview(raw_preview)
+            price = float(preview["limitPrice"])
+            quantity = float(preview["quantity"])
             created_at = datetime.fromisoformat(
-                str(preview.get("createdAt")).replace("Z", "+00:00")
+                preview["createdAt"].replace("Z", "+00:00")
             )
-        except (TypeError, ValueError) as error:
+        except (TypeError, ValueError, WebullPreviewStoreError) as error:
             raise _error("MALFORMED_PREVIEW_EVIDENCE") from error
         if not isfinite(price) or not isfinite(quantity):
             raise _error("MALFORMED_PREVIEW_EVIDENCE")
@@ -306,21 +310,20 @@ def _preview_metadata(
         ):
             continue
         if (
-            isinstance(symbol, str)
-            and symbol.strip().upper() == event.symbol
+            preview["symbol"] == order.symbol
             and _ny_date(created_at) == _ny_date(order.filled_at)
             and abs(quantity - order.total_quantity) <= _EPSILON
             and round(price, 4) == round(order.limit_price, 4)
         ):
             candidates.append(preview)
     if len(candidates) > 1:
-        raise _error("CONFLICTING_PREVIEW_EVIDENCE")
+        return "AMBIGUOUS", None, None, None
     if not candidates:
-        return None, None, None, "UNMATCHED"
+        return "UNMATCHED", None, None, None
     preview = candidates[0]
     return (
-        preview.get("strategyName"), preview.get("targetPrice"),
-        preview.get("tradingStopPrice"), "MATCHED",
+        "MATCHED", preview.get("strategyName"), preview.get("targetPrice"),
+        preview.get("tradingStopPrice"),
     )
 
 
@@ -671,8 +674,8 @@ def build_webull_pnl_state(
             status, closed_at = "PARTIALLY CLOSED", None
         market_price = None if remaining <= _EPSILON or not quote_available else positions[event.symbol].market_price
         unrealized = 0.0 if remaining <= _EPSILON else None if market_price is None else round(remaining * (market_price - event.price), 2)
-        strategy, fibonacci, stop, preview_status = _preview_metadata(
-            event, orders_by_key[event.source_order_key], previews
+        preview_status, strategy, fibonacci, stop = match_webull_buy_to_preview(
+            orders_by_key[event.source_order_key], previews
         )
         trades.append(WebullPnlTrade(
             trade_key=event.order_key, symbol=event.symbol, status=status,
@@ -746,12 +749,10 @@ class WebullPnlReconciler:
         self.clock = clock
 
     def _previews(self, broker: WebullPnlBrokerSnapshot) -> tuple[dict, ...]:
+        del broker
         if self.preview_store is None:
             return ()
-        return tuple(
-            preview for symbol in sorted({order.symbol for order in broker.orders if order.side == "BUY"})
-            if (preview := self.preview_store.load_preview(symbol)) is not None
-        )
+        return self.preview_store.load_previews()
 
     @staticmethod
     def _review_required(

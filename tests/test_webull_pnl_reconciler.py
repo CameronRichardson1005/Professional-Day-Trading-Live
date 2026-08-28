@@ -917,11 +917,13 @@ def test_later_observed_at_with_identical_economics_preserves_ledger_bytes(tmp_p
     [
         {
             "symbol": "OPEN", "quantity": 10, "limitPrice": 10.0,
+            "proposedExposure": 100.0, "status": "PREVIEW READY",
             "createdAt": "2026-08-26T14:00:00Z", "strategyName": "TEST",
             "targetPrice": 11.0, "tradingStopPrice": 9.0,
         },
         {
             "symbol": "OPEN", "quantity": 9, "limitPrice": 10.0,
+            "proposedExposure": 90.0, "status": "PREVIEW READY",
             "createdAt": "2026-08-27T14:00:00Z", "strategyName": "TEST",
             "targetPrice": 11.0, "tradingStopPrice": 9.0,
         },

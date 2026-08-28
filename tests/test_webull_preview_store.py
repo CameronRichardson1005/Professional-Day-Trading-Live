@@ -10,9 +10,9 @@ from trading_bot.webull_preview_store import (
 )
 
 
-def preview():
+def preview(symbol="OPEN"):
     return {
-        "symbol": "OPEN",
+        "symbol": symbol,
         "quantity": 10,
         "limitPrice": 4.25,
         "targetPrice": 4.60,
@@ -28,6 +28,17 @@ def preview():
             tzinfo=UTC,
         ).isoformat(),
     }
+
+
+def test_load_previews_returns_all_validated_records(tmp_path):
+    store = WebullPreviewStore(tmp_path / "previews.json")
+    store.save_previews([preview("RIVN"), preview("OPEN")])
+
+    loaded = store.load_previews()
+
+    assert tuple(item["symbol"] for item in loaded) == ("OPEN", "RIVN")
+    loaded[0]["symbol"] = "CHANGED"
+    assert store.load_previews()[0]["symbol"] == "OPEN"
 
 
 def test_preview_survives_restart(tmp_path):
