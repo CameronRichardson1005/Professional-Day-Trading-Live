@@ -826,6 +826,59 @@ def test_service_rejects_fill_after_observation_and_preserves_bytes(tmp_path):
     assert store.path.read_bytes() == before
 
 
+def test_buy_cost_correction_uses_inventory_at_mark_before_post_mark_sell():
+    """A later same-day SELL must not erase shares held at the retained mark."""
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z")
+    marked = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    post_mark_sell = filled_order(
+        "sell-1", "SELL", 10, 11, "2026-08-27T21:00:00Z"
+    )
+    closed = build_webull_pnl_state(
+        previous=marked,
+        broker=broker_snapshot(
+            orders=(buy, post_mark_sell),
+            positions=(),
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=closed,
+        broker=replace(
+            broker_snapshot(
+                orders=(replace(buy, filled_price=9.5), post_mark_sell),
+                positions=(),
+                observed_at="2026-08-29T20:05:00Z",
+            ),
+            history_end_date="2026-08-30",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-29",
+        final_mark=True,
+    )
+
+    prior_day = [
+        snapshot for snapshot in corrected.daily_snapshots
+        if snapshot.date == "2026-08-27"
+    ]
+    assert [snapshot.version for snapshot in prior_day] == [1, 2]
+    assert prior_day[-1].gross_unrealized_pnl == 7.50
+    assert prior_day[-1].gross_marked_pnl == 22.50
+
+
 def test_later_observed_at_with_identical_economics_preserves_ledger_bytes(tmp_path):
     """Fails if acquisition time alone creates a new verified ledger generation."""
     first = broker_snapshot(

@@ -357,7 +357,6 @@ def _daily_snapshot(
             default=latest,
         )
         unrealized = _corrected_historical_unrealized(
-            target=target,
             latest=latest,
             mark_observed_at=mark_source.verified_at,
             previous=previous,
@@ -427,6 +426,30 @@ def _remaining_for_buy_order(
     return round(max(initial - sold, 0.0), 6)
 
 
+def _remaining_for_buy_order_at(
+    *,
+    order_key: str,
+    observed_at: datetime,
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> float:
+    """Return the lot quantity that existed at one exact verified instant."""
+    instant = observed_at.astimezone(UTC)
+    initial = sum(
+        trade.initial_quantity
+        for trade in trades
+        if _trade_belongs_to_order(trade, order_key)
+        and trade.opened_at <= instant
+    )
+    sold = sum(
+        match.quantity
+        for match in matches
+        if _matches_buy_order(match, order_key)
+        and match.sell_time <= instant
+    )
+    return round(max(initial - sold, 0.0), 6)
+
+
 def _trade_counts_as_of(
     *,
     target: date,
@@ -455,7 +478,6 @@ def _trade_counts_as_of(
 
 def _corrected_historical_unrealized(
     *,
-    target: date,
     latest: WebullDailyPnlSnapshot,
     mark_observed_at: datetime,
     previous: WebullPnlLedgerState | None,
@@ -484,9 +506,9 @@ def _corrected_historical_unrealized(
         if old_existed_at_mark != new_existed_at_mark:
             return None
         if old.side == "BUY" and old.filled_price != new.filled_price:
-            remaining = _remaining_for_buy_order(
+            remaining = _remaining_for_buy_order_at(
                 order_key=key,
-                target=target,
+                observed_at=mark_observed_at,
                 trades=trades,
                 matches=matches,
             )
