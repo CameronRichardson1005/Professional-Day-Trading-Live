@@ -112,3 +112,24 @@ def test_eod_after_1605_runs_immediately(
     assert events == [
         "pnl:2026-08-13",
     ]
+
+
+def test_eod_uses_synced_final_mark_when_enabled(monkeypatch):
+    events = []
+    bot = make_bot(events)
+    bot.write_webull_synced_pnl = lambda **kwargs: (
+        events.append(("synced", kwargs))
+        or type("Result", (), {"verified": True})()
+    )
+    monkeypatch.setattr(bot_module, "WEBULL_PNL_LEDGER_ENABLED", True)
+    install_clock(monkeypatch, [
+        datetime(2026, 8, 13, 16, 10, tzinfo=EASTERN),
+    ])
+
+    bot._run_production_eod_pnl(
+        date_str="2026-08-13", eastern=EASTERN,
+    )
+
+    assert events == [("synced", {
+        "date_str": "2026-08-13", "final_mark": True,
+    })]
