@@ -228,19 +228,19 @@ def test_identical_broker_history_rebuild_is_byte_equivalent():
 def test_forward_cumulative_buy_preserves_prior_fill_and_adds_new_inventory():
     """Fails if an increased cumulative fill double-counts or loses prior shares."""
     first_broker = broker_snapshot(
-        orders=(filled_order("buy-1", "BUY", 4, 10, "2026-08-26T14:00:00Z"),),
+        orders=(filled_order("buy-1", "BUY", 4, 10, "2026-08-27T14:00:00Z"),),
         positions=(position("OPEN", 4, 10),),
-        observed_at="2026-08-26T20:05:00Z",
+        observed_at="2026-08-27T20:05:00Z",
     )
     previous = build_webull_pnl_state(
         previous=None,
         broker=first_broker,
         history_start_date="2026-08-01",
-        target_date="2026-08-26",
+        target_date="2026-08-27",
         final_mark=True,
     )
     current_broker = broker_snapshot(
-        orders=(filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z"),),
+        orders=(filled_order("buy-1", "BUY", 10, 10, "2026-08-27T15:00:00Z"),),
         positions=(position("OPEN", 10, 10.25),),
         observed_at="2026-08-27T20:05:00Z",
     )
@@ -255,7 +255,7 @@ def test_forward_cumulative_buy_preserves_prior_fill_and_adds_new_inventory():
 
     assert [trade.initial_quantity for trade in state.trades] == [4, 6]
     assert [trade.opened_at.date().isoformat() for trade in state.trades] == [
-        "2026-08-26", "2026-08-27",
+        "2026-08-27", "2026-08-27",
     ]
     assert sum(trade.remaining_quantity for trade in state.trades) == 10
 
@@ -489,3 +489,317 @@ def test_service_replay_preserves_verified_ledger_bytes(tmp_path):
     assert result.verified is True
     assert result.state == verified
     assert store.path.read_bytes() == before
+
+
+def test_cross_day_cumulative_buy_advance_fails_closed():
+    """Fails if an aggregate BUY fill is assigned an invented next-day price/time."""
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(filled_order("buy-1", "BUY", 4, 10, "2026-08-26T14:00:00Z"),),
+            positions=(position("OPEN", 4, 10),),
+            observed_at="2026-08-26T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=True,
+    )
+
+    with pytest.raises(
+        WebullPnlReconciliationError,
+        match="^AMBIGUOUS_CUMULATIVE_FILL$",
+    ):
+        build_webull_pnl_state(
+            previous=prior,
+            broker=broker_snapshot(
+                orders=(filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z"),),
+                positions=(position("OPEN", 10, 10.25),),
+                observed_at="2026-08-27T20:05:00Z",
+            ),
+            history_start_date="2026-08-01",
+            target_date="2026-08-27",
+            final_mark=True,
+        )
+
+
+def test_next_day_cumulative_advance_with_stale_fill_time_fails_closed():
+    """Observation dates expose ambiguity even if Webull keeps the old fill time."""
+    old_fill = filled_order("buy-1", "BUY", 4, 10, "2026-08-26T14:00:00Z")
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(old_fill,),
+            positions=(position("OPEN", 4, 10),),
+            observed_at="2026-08-26T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=True,
+    )
+
+    with pytest.raises(
+        WebullPnlReconciliationError,
+        match="^AMBIGUOUS_CUMULATIVE_FILL$",
+    ):
+        build_webull_pnl_state(
+            previous=prior,
+            broker=broker_snapshot(
+                orders=(replace(
+                    old_fill,
+                    total_quantity=10,
+                    filled_quantity=10,
+                ),),
+                positions=(position("OPEN", 10, 10.25),),
+                observed_at="2026-08-27T20:05:00Z",
+            ),
+            history_start_date="2026-08-01",
+            target_date="2026-08-27",
+            final_mark=True,
+        )
+
+
+def test_cross_day_cumulative_sell_advance_fails_closed():
+    """Fails if an aggregate SELL fill fabricates a next-day realized result."""
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(
+                filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z"),
+                filled_order("sell-1", "SELL", 4, 11, "2026-08-26T15:00:00Z"),
+            ),
+            positions=(position("OPEN", 6, 10.5),),
+            observed_at="2026-08-26T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=True,
+    )
+
+    with pytest.raises(
+        WebullPnlReconciliationError,
+        match="^AMBIGUOUS_CUMULATIVE_FILL$",
+    ):
+        build_webull_pnl_state(
+            previous=prior,
+            broker=broker_snapshot(
+                orders=(
+                    filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z"),
+                    filled_order("sell-1", "SELL", 10, 10.5, "2026-08-27T15:00:00Z"),
+                ),
+                positions=(),
+                observed_at="2026-08-27T20:05:00Z",
+            ),
+            history_start_date="2026-08-01",
+            target_date="2026-08-27",
+            final_mark=True,
+        )
+
+
+def test_changed_aggregate_price_on_cumulative_buy_fails_closed():
+    """Fails if a same-day cumulative average is treated as the new fill price."""
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(filled_order("buy-1", "BUY", 4, 10, "2026-08-27T14:00:00Z"),),
+            positions=(position("OPEN", 4, 10),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+
+    with pytest.raises(
+        WebullPnlReconciliationError,
+        match="^AMBIGUOUS_CUMULATIVE_FILL$",
+    ):
+        build_webull_pnl_state(
+            previous=prior,
+            broker=broker_snapshot(
+                orders=(filled_order("buy-1", "BUY", 10, 10.2, "2026-08-27T15:00:00Z"),),
+                positions=(position("OPEN", 10, 10.25),),
+                observed_at="2026-08-27T20:05:00Z",
+            ),
+            history_start_date="2026-08-01",
+            target_date="2026-08-27",
+            final_mark=True,
+        )
+
+
+def test_later_reconciliation_versions_every_affected_historical_date():
+    """Fails if a prior-day correction is audited only under today's date."""
+    original = broker_snapshot(
+        orders=(
+            filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z"),
+            filled_order("sell-1", "SELL", 10, 11, "2026-08-27T15:00:00Z"),
+        ),
+        positions=(),
+        observed_at="2026-08-27T20:05:00Z",
+    )
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=original,
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    corrected = replace(
+        original,
+        orders=(original.orders[0], replace(original.orders[1], filled_price=10.5)),
+        observed_at=datetime(2026, 8, 28, 20, 5, tzinfo=UTC),
+    )
+
+    state = build_webull_pnl_state(
+        previous=prior,
+        broker=corrected,
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    assert [(item.date, item.version) for item in state.daily_snapshots] == [
+        ("2026-08-27", 1),
+        ("2026-08-27", 2),
+        ("2026-08-28", 1),
+    ]
+    corrected_snapshot = state.daily_snapshots[1]
+    assert corrected_snapshot.supersedes_generation == 1
+    assert corrected_snapshot.audit_reason == "BROKER_HISTORY_CORRECTION"
+    assert state.daily_snapshots[-1].audit_reason == "BROKER_HISTORY_VERIFIED"
+
+
+def test_buy_price_correction_versions_each_affected_day_as_of_that_day():
+    """A corrected BUY must update every open/realized day without future-state counts."""
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    day_one = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-26T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=True,
+    )
+    day_two = build_webull_pnl_state(
+        previous=day_one,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.50),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    sell = filled_order("sell-1", "SELL", 10, 11, "2026-08-28T15:00:00Z")
+    day_three = build_webull_pnl_state(
+        previous=day_two,
+        broker=broker_snapshot(
+            orders=(buy, sell),
+            positions=(),
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=day_three,
+        broker=replace(
+            broker_snapshot(
+                orders=(replace(buy, filled_price=9.5), sell),
+                positions=(),
+                observed_at="2026-08-29T20:05:00Z",
+            ),
+            history_end_date="2026-08-30",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-29",
+        final_mark=True,
+    )
+
+    latest = {}
+    for snapshot in corrected.daily_snapshots:
+        latest[snapshot.date] = snapshot
+    assert {day: snapshot.version for day, snapshot in latest.items()} == {
+        "2026-08-26": 2,
+        "2026-08-27": 2,
+        "2026-08-28": 2,
+        "2026-08-29": 1,
+    }
+    assert (latest["2026-08-26"].open_trades, latest["2026-08-26"].closed_trades) == (1, 0)
+    assert (latest["2026-08-27"].open_trades, latest["2026-08-27"].closed_trades) == (1, 0)
+    assert (latest["2026-08-28"].open_trades, latest["2026-08-28"].closed_trades) == (0, 1)
+    assert latest["2026-08-26"].gross_unrealized_pnl == 7.50
+    assert latest["2026-08-27"].gross_unrealized_pnl == 10.00
+    assert latest["2026-08-28"].gross_realized_pnl == 15.00
+
+
+def test_later_observed_at_with_identical_economics_preserves_ledger_bytes(tmp_path):
+    """Fails if acquisition time alone creates a new verified ledger generation."""
+    first = broker_snapshot(
+        orders=(filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z"),),
+        positions=(position("OPEN", 10, 10.25),),
+        observed_at="2026-08-27T20:05:00Z",
+    )
+    verified = build_webull_pnl_state(
+        previous=None,
+        broker=first,
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified, expected_generation=None)
+    before = store.path.read_bytes()
+    later_observation = replace(
+        first,
+        observed_at=datetime(2026, 8, 27, 20, 10, tzinfo=UTC),
+    )
+
+    result = WebullPnlReconciler(
+        store=store,
+        broker_reader=FakeBrokerReader(later_observation),
+        history_start_date="2026-08-01",
+    ).reconcile(target_date="2026-08-27", final_mark=True)
+
+    assert result.verified is True
+    assert result.state == verified
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "preview",
+    [
+        {
+            "symbol": "OPEN", "quantity": 10, "limitPrice": 10.0,
+            "createdAt": "2026-08-26T14:00:00Z", "strategyName": "TEST",
+            "targetPrice": 11.0, "tradingStopPrice": 9.0,
+        },
+        {
+            "symbol": "OPEN", "quantity": 9, "limitPrice": 10.0,
+            "createdAt": "2026-08-27T14:00:00Z", "strategyName": "TEST",
+            "targetPrice": 11.0, "tradingStopPrice": 9.0,
+        },
+    ],
+)
+def test_preview_with_wrong_date_or_quantity_stays_unmatched(preview):
+    """Fails if symbol and price alone attach strategy metadata to a broker BUY."""
+    state = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z"),),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+        previews=(preview,),
+    )
+
+    assert state.trades[0].preview_match_status == "UNMATCHED"
+    assert state.trades[0].strategy_name is None

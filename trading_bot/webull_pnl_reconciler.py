@@ -154,15 +154,15 @@ def _position_map(
 def _compare_previous(
     previous: WebullPnlLedgerState | None,
     orders: tuple[WebullPnlOrderSnapshot, ...],
-) -> bool:
-    """Return whether non-regressive broker history changed a prior fill."""
+) -> set[str]:
+    """Return non-regressive historical corrections keyed by broker order."""
     if previous is None:
-        return False
+        return set()
     old_orders = {order.order_key: order for order in previous.orders}
     new_orders = {order.order_key: order for order in orders}
     if set(old_orders) - set(new_orders):
         raise _error("CONFLICTING_BROKER_EVIDENCE")
-    corrected = False
+    corrected: set[str] = set()
     for key, old in old_orders.items():
         new = new_orders[key]
         if (
@@ -176,7 +176,7 @@ def _compare_previous(
         ):
             raise _error("CONFLICTING_BROKER_EVIDENCE")
         if new.filled_quantity == old.filled_quantity and new != old:
-            corrected = True
+            corrected.add(key)
     return corrected
 
 
@@ -225,6 +225,7 @@ def _prior_fill_events(
 def _fill_events(
     previous: WebullPnlLedgerState | None,
     orders: tuple[WebullPnlOrderSnapshot, ...],
+    observed_at: datetime,
 ) -> tuple[_FillEvent, ...]:
     events: list[_FillEvent] = []
     prior_orders = (
@@ -234,6 +235,20 @@ def _fill_events(
     for order in orders:
         prior = _prior_fill_events(previous, order)
         old = prior_orders.get(order.order_key)
+        if (
+            old is not None
+            and order.filled_quantity > old.filled_quantity + _EPSILON
+            and (
+                (
+                    previous is not None
+                    and _ny_date(previous.verified_at) != _ny_date(observed_at)
+                )
+                or
+                _ny_date(order.filled_at) != _ny_date(old.filled_at)
+                or order.filled_price != old.filled_price
+            )
+        ):
+            raise _error("AMBIGUOUS_CUMULATIVE_FILL")
         if (
             old is not None
             and order.filled_quantity == old.filled_quantity
@@ -265,7 +280,9 @@ def _fill_events(
 
 
 def _preview_metadata(
-    event: _FillEvent, previews: tuple[dict, ...],
+    event: _FillEvent,
+    order: WebullPnlOrderSnapshot,
+    previews: tuple[dict, ...],
 ) -> tuple[str | None, float | None, float | None, str]:
     candidates = []
     for preview in previews:
@@ -274,11 +291,27 @@ def _preview_metadata(
         symbol = preview.get("symbol")
         try:
             price = float(preview.get("limitPrice"))
+            quantity = float(preview.get("quantity"))
+            created_at = datetime.fromisoformat(
+                str(preview.get("createdAt")).replace("Z", "+00:00")
+            )
         except (TypeError, ValueError) as error:
             raise _error("MALFORMED_PREVIEW_EVIDENCE") from error
-        if not isfinite(price):
+        if not isfinite(price) or not isfinite(quantity):
             raise _error("MALFORMED_PREVIEW_EVIDENCE")
-        if isinstance(symbol, str) and symbol.strip().upper() == event.symbol and round(price, 4) == event.price:
+        if (
+            created_at.tzinfo is None
+            or created_at.utcoffset() is None
+            or order.limit_price is None
+        ):
+            continue
+        if (
+            isinstance(symbol, str)
+            and symbol.strip().upper() == event.symbol
+            and _ny_date(created_at) == _ny_date(order.filled_at)
+            and abs(quantity - order.total_quantity) <= _EPSILON
+            and round(price, 4) == round(order.limit_price, 4)
+        ):
             candidates.append(preview)
     if len(candidates) > 1:
         raise _error("CONFLICTING_PREVIEW_EVIDENCE")
@@ -296,6 +329,8 @@ def _daily_snapshot(
     trades: tuple[WebullPnlTrade, ...],
     matches: tuple[WebullPnlRealizedMatch, ...], marked: bool,
     previous: WebullPnlLedgerState | None, corrected: bool,
+    current_orders: tuple[WebullPnlOrderSnapshot, ...] = (),
+    corrected_order_keys: frozenset[str] = frozenset(),
 ) -> WebullDailyPnlSnapshot:
     target_text = target.isoformat()
     prior = [] if previous is None else [
@@ -306,22 +341,210 @@ def _daily_snapshot(
         match.gross_realized_pnl for match in matches
         if _ny_date(match.sell_time) == target_text
     ), 2)
-    unrealized = None if not marked else round(sum(
-        trade.gross_unrealized_pnl or 0.0 for trade in trades
-    ), 2)
+    if marked:
+        unrealized = round(sum(
+            trade.gross_unrealized_pnl or 0.0 for trade in trades
+        ), 2)
+    elif latest is None:
+        unrealized = None
+    elif corrected:
+        unrealized = _corrected_historical_unrealized(
+            target=target,
+            latest=latest,
+            previous=previous,
+            current_orders=current_orders,
+            corrected_order_keys=corrected_order_keys,
+            trades=trades,
+            matches=matches,
+        )
+    else:
+        # A correction may revise realized P&L but cannot manufacture a
+        # historical broker mark that was not retained in the ledger.
+        unrealized = latest.gross_unrealized_pnl
+    open_trades, partial_trades, closed_trades = _trade_counts_as_of(
+        target=target,
+        trades=trades,
+        matches=matches,
+    )
     return WebullDailyPnlSnapshot(
         date=target_text, version=1 if latest is None else latest.version + 1,
         generation=generation,
         supersedes_generation=None if latest is None else latest.generation,
         audit_reason=("BROKER_HISTORY_CORRECTION" if corrected else "BROKER_HISTORY_VERIFIED"),
         verified_at=broker.observed_at.astimezone(UTC),
-        closed_trades=sum(trade.status == "CLOSED" for trade in trades),
-        open_trades=sum(trade.status == "OPEN" for trade in trades),
-        partial_trades=sum(trade.status == "PARTIALLY CLOSED" for trade in trades),
+        closed_trades=closed_trades,
+        open_trades=open_trades,
+        partial_trades=partial_trades,
         review_trades=0, gross_profit=max(realized, 0.0),
         gross_loss=min(realized, 0.0), gross_realized_pnl=realized,
         gross_unrealized_pnl=unrealized,
         gross_marked_pnl=None if unrealized is None else round(realized + unrealized, 2),
+    )
+
+
+def _matches_buy_order(match: WebullPnlRealizedMatch, order_key: str) -> bool:
+    return (
+        match.buy_order_key == order_key
+        or match.buy_order_key.startswith(order_key + "#fill-")
+    )
+
+
+def _trade_belongs_to_order(trade: WebullPnlTrade, order_key: str) -> bool:
+    return (
+        trade.trade_key == order_key
+        or trade.trade_key.startswith(order_key + "#fill-")
+    )
+
+
+def _remaining_for_buy_order(
+    *,
+    order_key: str,
+    target: date,
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> float:
+    initial = sum(
+        trade.initial_quantity
+        for trade in trades
+        if _trade_belongs_to_order(trade, order_key)
+        and _ny_datetime(trade.opened_at).date() <= target
+    )
+    sold = sum(
+        match.quantity
+        for match in matches
+        if _matches_buy_order(match, order_key)
+        and _ny_datetime(match.sell_time).date() <= target
+    )
+    return round(max(initial - sold, 0.0), 6)
+
+
+def _trade_counts_as_of(
+    *,
+    target: date,
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> tuple[int, int, int]:
+    open_count = partial_count = closed_count = 0
+    for trade in trades:
+        if _ny_datetime(trade.opened_at).date() > target:
+            continue
+        sold = round(sum(
+            match.quantity
+            for match in matches
+            if match.buy_order_key == trade.trade_key
+            and _ny_datetime(match.sell_time).date() <= target
+        ), 6)
+        remaining = round(max(trade.initial_quantity - sold, 0.0), 6)
+        if remaining <= _EPSILON:
+            closed_count += 1
+        elif sold <= _EPSILON:
+            open_count += 1
+        else:
+            partial_count += 1
+    return open_count, partial_count, closed_count
+
+
+def _corrected_historical_unrealized(
+    *,
+    target: date,
+    latest: WebullDailyPnlSnapshot,
+    previous: WebullPnlLedgerState | None,
+    current_orders: tuple[WebullPnlOrderSnapshot, ...],
+    corrected_order_keys: frozenset[str],
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> float | None:
+    """Adjust a retained final mark only when the correction is derivable."""
+    if latest.gross_unrealized_pnl is None or previous is None:
+        return None
+    old_orders = {order.order_key: order for order in previous.orders}
+    new_orders = {order.order_key: order for order in current_orders}
+    adjustment = 0.0
+    for key in corrected_order_keys:
+        old = old_orders[key]
+        new = new_orders[key]
+        old_date = _ny_datetime(old.filled_at).date()
+        new_date = _ny_datetime(new.filled_at).date()
+        if old_date != new_date:
+            # The retained aggregate mark does not contain enough per-lot
+            # market-price evidence to reconstruct a changed EOD inventory.
+            return None
+        if old.side == "BUY" and old.filled_price != new.filled_price:
+            remaining = _remaining_for_buy_order(
+                order_key=key,
+                target=target,
+                trades=trades,
+                matches=matches,
+            )
+            adjustment += remaining * (old.filled_price - new.filled_price)
+    return round(latest.gross_unrealized_pnl + adjustment, 2)
+
+
+def _affected_snapshot_dates(
+    *,
+    previous: WebullPnlLedgerState | None,
+    current_orders: tuple[WebullPnlOrderSnapshot, ...],
+    corrected_order_keys: set[str],
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> tuple[date, ...]:
+    """Find prior daily rows whose realized result uses corrected evidence."""
+    if previous is None or not corrected_order_keys:
+        return ()
+    previous_orders = {order.order_key: order for order in previous.orders}
+    current_by_key = {order.order_key: order for order in current_orders}
+    latest_by_date = {
+        snapshot.date: snapshot for snapshot in previous.daily_snapshots
+    }
+    affected: set[date] = set()
+    for key in corrected_order_keys:
+        old = previous_orders[key]
+        new = current_by_key[key]
+        old_date = _ny_datetime(old.filled_at).date()
+        new_date = _ny_datetime(new.filled_at).date()
+        if old.side == "SELL":
+            first, last = sorted((old_date, new_date))
+            affected.update(
+                date.fromisoformat(item)
+                for item in latest_by_date
+                if first <= date.fromisoformat(item) <= last
+            )
+            continue
+        for item in latest_by_date:
+            snapshot_date = date.fromisoformat(item)
+            old_remaining = _remaining_for_buy_order(
+                order_key=key,
+                target=snapshot_date,
+                trades=previous.trades,
+                matches=previous.realized_matches,
+            )
+            new_remaining = _remaining_for_buy_order(
+                order_key=key,
+                target=snapshot_date,
+                trades=trades,
+                matches=matches,
+            )
+            realized_that_day = any(
+                _matches_buy_order(match, key)
+                and _ny_datetime(match.sell_time).date() == snapshot_date
+                for match in (*previous.realized_matches, *matches)
+            )
+            if old_remaining > _EPSILON or new_remaining > _EPSILON or realized_that_day:
+                affected.add(snapshot_date)
+    return tuple(sorted(affected))
+
+
+def _economic_state(state: WebullPnlLedgerState) -> WebullPnlLedgerState:
+    """Remove acquisition-only timestamps for safe replay idempotency."""
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    return replace(
+        state,
+        generation=0,
+        verified_at=epoch,
+        daily_snapshots=tuple(
+            replace(snapshot, verified_at=epoch)
+            for snapshot in state.daily_snapshots
+        ),
     )
 
 
@@ -348,8 +571,8 @@ def build_webull_pnl_state(
     observed = _ny_datetime(broker.observed_at)
     orders = _validated_orders(broker.orders)
     positions = _position_map(broker.positions)
-    corrected = _compare_previous(previous, orders)
-    events = _fill_events(previous, orders)
+    corrected_order_keys = _compare_previous(previous, orders)
+    events = _fill_events(previous, orders, broker.observed_at)
     lots: list[dict[str, object]] = []
     matches: list[WebullPnlRealizedMatch] = []
     sequences: dict[str, int] = {}
@@ -395,6 +618,7 @@ def build_webull_pnl_state(
     observed_date = observed.date()
     missed = target < observed_date
     quote_available = target == observed_date
+    orders_by_key = {order.order_key: order for order in orders}
     trades: list[WebullPnlTrade] = []
     for lot in lots:
         event = lot["event"]
@@ -409,7 +633,9 @@ def build_webull_pnl_state(
             status, closed_at = "PARTIALLY CLOSED", None
         market_price = None if remaining <= _EPSILON or not quote_available else positions[event.symbol].market_price
         unrealized = 0.0 if remaining <= _EPSILON else None if market_price is None else round(remaining * (market_price - event.price), 2)
-        strategy, fibonacci, stop, preview_status = _preview_metadata(event, previews)
+        strategy, fibonacci, stop, preview_status = _preview_metadata(
+            event, orders_by_key[event.source_order_key], previews
+        )
         trades.append(WebullPnlTrade(
             trade_key=event.order_key, symbol=event.symbol, status=status,
             opened_at=event.filled_at, closed_at=closed_at, initial_quantity=event.quantity,
@@ -423,10 +649,34 @@ def build_webull_pnl_state(
     snapshots = [] if previous is None else list(previous.daily_snapshots)
     final_now = final_mark and target == observed_date and observed.timetz().replace(tzinfo=None) >= time(16, 0)
     previous_target = [snapshot for snapshot in snapshots if snapshot.date == target.isoformat()]
-    if (final_now or (final_mark and missed)) and (not previous_target or corrected):
+    corrected_dates = _affected_snapshot_dates(
+        previous=previous,
+        current_orders=orders,
+        corrected_order_keys=corrected_order_keys,
+        trades=tuple(trades),
+        matches=tuple(matches),
+    )
+    for corrected_date in corrected_dates:
+        snapshots.append(_daily_snapshot(
+            target=corrected_date,
+            generation=generation,
+            broker=broker,
+            trades=tuple(trades),
+            matches=tuple(matches),
+            marked=(final_now and corrected_date == target),
+            previous=previous,
+            corrected=True,
+            current_orders=orders,
+            corrected_order_keys=frozenset(corrected_order_keys),
+        ))
+    if (
+        (final_now or (final_mark and missed))
+        and target not in corrected_dates
+        and not previous_target
+    ):
         snapshots.append(_daily_snapshot(
             target=target, generation=generation, broker=broker, trades=tuple(trades),
-            matches=tuple(matches), marked=final_now, previous=previous, corrected=corrected,
+            matches=tuple(matches), marked=final_now, previous=previous, corrected=False,
         ))
     open_lots = tuple(WebullPnlOpenLot(
         buy_order_key=lot["event"].order_key, symbol=lot["event"].symbol,
@@ -489,7 +739,7 @@ class WebullPnlReconciler:
             )
             if (
                 previous is not None
-                and replace(next_state, generation=previous.generation) == previous
+                and _economic_state(next_state) == _economic_state(previous)
             ):
                 daily = (
                     previous.daily_snapshots[-1]
