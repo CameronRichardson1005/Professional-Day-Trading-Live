@@ -78,6 +78,27 @@ class WebullPreviewStore:
                 + ", ".join(sorted(missing))
             )
 
+        numeric_fields = (
+            "quantity",
+            "limitPrice",
+            "proposedExposure",
+            "targetPrice",
+            "tradingStopPrice",
+            "takeProfit1",
+            "takeProfit2",
+            "rewardRisk",
+            "retracementPrice",
+            "impulseAtrMultiple",
+            "pullbackVolumeRatio",
+        )
+        if any(
+            field in preview and isinstance(preview[field], bool)
+            for field in numeric_fields
+        ):
+            raise WebullPreviewStoreError(
+                "Preview numeric fields cannot be booleans."
+            )
+
         symbol = str(preview["symbol"]).strip().upper()
         status = str(preview["status"]).strip().upper()
 
@@ -87,6 +108,9 @@ class WebullPreviewStore:
             proposed_exposure = float(
                 preview["proposedExposure"]
             )
+
+            if float(preview["quantity"]) != quantity:
+                raise ValueError("quantity is not an exact integer")
 
             raw_target_price = preview.get(
                 "targetPrice"

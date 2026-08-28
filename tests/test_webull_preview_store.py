@@ -41,6 +41,30 @@ def test_load_previews_returns_all_validated_records(tmp_path):
     assert store.load_previews()[0]["symbol"] == "OPEN"
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "quantity",
+        "limitPrice",
+        "proposedExposure",
+        "targetPrice",
+        "tradingStopPrice",
+        "rewardRisk",
+    ],
+)
+def test_load_previews_rejects_boolean_numeric_evidence(tmp_path, field):
+    path = tmp_path / "previews.json"
+    malformed = preview()
+    malformed[field] = True
+    path.write_text(
+        json.dumps({"version": 1, "previews": [malformed]}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(WebullPreviewStoreError):
+        WebullPreviewStore(path).load_previews()
+
+
 def test_preview_survives_restart(tmp_path):
     path = tmp_path / "previews.json"
 

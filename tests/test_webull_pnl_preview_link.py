@@ -1,4 +1,7 @@
+from dataclasses import replace
 from datetime import UTC, datetime
+
+import pytest
 
 from trading_bot.webull_pnl_broker import (
     WebullPnlBrokerSnapshot,
@@ -8,6 +11,7 @@ from trading_bot.webull_pnl_broker import (
 from trading_bot.webull_pnl_reconciler import (
     build_webull_pnl_state,
     match_webull_buy_to_preview,
+    WebullPnlReconciliationError,
 )
 
 
@@ -78,6 +82,28 @@ def test_ambiguous_and_missing_preview_matches_return_metadata_free_status():
     assert match_webull_buy_to_preview(buy_order(), (exact, dict(exact))) == (
         "AMBIGUOUS", None, None, None,
     )
+
+
+def test_near_but_not_exact_quantity_is_unmatched():
+    order = replace(
+        buy_order(),
+        total_quantity=10.000001,
+        filled_quantity=10.000001,
+    )
+
+    assert match_webull_buy_to_preview(order, (preview("OPEN"),)) == (
+        "UNMATCHED", None, None, None,
+    )
+
+
+def test_boolean_preview_numeric_evidence_fails_safely():
+    malformed = preview("OPEN")
+    malformed["quantity"] = True
+    with pytest.raises(
+        WebullPnlReconciliationError,
+        match="^MALFORMED_PREVIEW_EVIDENCE$",
+    ):
+        match_webull_buy_to_preview(buy_order(), (malformed,))
     assert match_webull_buy_to_preview(buy_order(), (preview("RIVN"),)) == (
         "UNMATCHED", None, None, None,
     )

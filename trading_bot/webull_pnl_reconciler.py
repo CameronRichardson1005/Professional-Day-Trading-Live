@@ -288,8 +288,13 @@ def match_webull_buy_to_preview(
         not isinstance(order, WebullPnlOrderSnapshot)
         or order.side != "BUY"
         or not isinstance(previews, tuple)
+        or not isinstance(order.symbol, str)
+        or not order.symbol.strip()
+        or isinstance(order.total_quantity, bool)
+        or isinstance(order.limit_price, bool)
     ):
         raise _error("MALFORMED_PREVIEW_EVIDENCE")
+    normalized_symbol = order.symbol.strip().upper()
     candidates = []
     for raw_preview in previews:
         try:
@@ -310,9 +315,9 @@ def match_webull_buy_to_preview(
         ):
             continue
         if (
-            preview["symbol"] == order.symbol
+            preview["symbol"] == normalized_symbol
             and _ny_date(created_at) == _ny_date(order.filled_at)
-            and abs(quantity - order.total_quantity) <= _EPSILON
+            and quantity == order.total_quantity
             and round(price, 4) == round(order.limit_price, 4)
         ):
             candidates.append(preview)
