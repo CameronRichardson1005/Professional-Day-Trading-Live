@@ -738,6 +738,94 @@ def test_buy_price_correction_versions_each_affected_day_as_of_that_day():
     assert latest["2026-08-28"].gross_realized_pnl == 15.00
 
 
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_same_day_fill_time_correction_crossing_mark_invalidates_unrealized(side):
+    """A retained 16:05 mark cannot survive changed inventory at that instant."""
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z")
+    sell = filled_order("sell-1", "SELL", 10, 11, "2026-08-27T19:00:00Z")
+    original_orders = (buy,) if side == "BUY" else (buy, sell)
+    original_positions = (
+        (position("OPEN", 10, 10.25),) if side == "BUY" else ()
+    )
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=original_orders,
+            positions=original_positions,
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    corrected_orders = (
+        (replace(buy, filled_at=datetime(2026, 8, 27, 21, tzinfo=UTC)),)
+        if side == "BUY"
+        else (buy, replace(sell, filled_at=datetime(2026, 8, 27, 21, tzinfo=UTC)))
+    )
+    current_positions = (
+        (position("OPEN", 10, 10.25),) if side == "BUY" else ()
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=prior,
+        broker=broker_snapshot(
+            orders=corrected_orders,
+            positions=current_positions,
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    prior_day = [
+        snapshot for snapshot in corrected.daily_snapshots
+        if snapshot.date == "2026-08-27"
+    ]
+    assert [snapshot.version for snapshot in prior_day] == [1, 2]
+    assert prior_day[-1].gross_unrealized_pnl is None
+    assert prior_day[-1].gross_marked_pnl is None
+
+
+def test_service_rejects_fill_after_observation_and_preserves_bytes(tmp_path):
+    """A broker snapshot cannot prove a fill that occurs after it was observed."""
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    verified = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-26T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=True,
+    )
+    store.commit(verified, expected_generation=None)
+    before = store.path.read_bytes()
+    impossible = broker_snapshot(
+        orders=(
+            buy,
+            filled_order("sell-1", "SELL", 10, 11, "2026-08-27T21:00:00Z"),
+        ),
+        positions=(),
+        observed_at="2026-08-27T20:05:00Z",
+    )
+
+    result = WebullPnlReconciler(
+        store=store,
+        broker_reader=FakeBrokerReader(impossible),
+        history_start_date="2026-08-01",
+    ).reconcile(target_date="2026-08-27", final_mark=True)
+
+    assert result.verified is False
+    assert result.outcome == "REVIEW_REQUIRED"
+    assert result.state == verified
+    assert store.path.read_bytes() == before
+
+
 def test_later_observed_at_with_identical_economics_preserves_ledger_bytes(tmp_path):
     """Fails if acquisition time alone creates a new verified ledger generation."""
     first = broker_snapshot(

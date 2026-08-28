@@ -348,9 +348,18 @@ def _daily_snapshot(
     elif latest is None:
         unrealized = None
     elif corrected:
+        mark_source = min(
+            (
+                snapshot for snapshot in prior
+                if snapshot.gross_unrealized_pnl is not None
+            ),
+            key=lambda snapshot: snapshot.version,
+            default=latest,
+        )
         unrealized = _corrected_historical_unrealized(
             target=target,
             latest=latest,
+            mark_observed_at=mark_source.verified_at,
             previous=previous,
             current_orders=current_orders,
             corrected_order_keys=corrected_order_keys,
@@ -448,6 +457,7 @@ def _corrected_historical_unrealized(
     *,
     target: date,
     latest: WebullDailyPnlSnapshot,
+    mark_observed_at: datetime,
     previous: WebullPnlLedgerState | None,
     current_orders: tuple[WebullPnlOrderSnapshot, ...],
     corrected_order_keys: frozenset[str],
@@ -468,6 +478,10 @@ def _corrected_historical_unrealized(
         if old_date != new_date:
             # The retained aggregate mark does not contain enough per-lot
             # market-price evidence to reconstruct a changed EOD inventory.
+            return None
+        old_existed_at_mark = old.filled_at <= mark_observed_at
+        new_existed_at_mark = new.filled_at <= mark_observed_at
+        if old_existed_at_mark != new_existed_at_mark:
             return None
         if old.side == "BUY" and old.filled_price != new.filled_price:
             remaining = _remaining_for_buy_order(
@@ -570,6 +584,8 @@ def build_webull_pnl_state(
         raise _error("MALFORMED_BROKER_EVIDENCE")
     observed = _ny_datetime(broker.observed_at)
     orders = _validated_orders(broker.orders)
+    if any(order.filled_at > broker.observed_at.astimezone(UTC) for order in orders):
+        raise _error("MALFORMED_BROKER_EVIDENCE")
     positions = _position_map(broker.positions)
     corrected_order_keys = _compare_previous(previous, orders)
     events = _fill_events(previous, orders, broker.observed_at)
