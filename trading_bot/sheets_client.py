@@ -14,6 +14,7 @@ from .config import (
     WEBULL_DATA_SOURCE,
 )
 from .webull_pnl_ledger import WebullDailyPnlSnapshot, WebullPnlTrade
+from .webull_pnl_reconciler import WEBULL_PNL_DIAGNOSTIC_CODES
 
 WHITE = {
     "red": 1,
@@ -1261,7 +1262,9 @@ class SheetsClient:
                 "hidden_columns": [],
             },
             "Webull P&L Status": {
-                "widths": {0: 105, 1: 155, 2: 160, 3: 170, 4: 150},
+                "widths": {
+                    0: 105, 1: 155, 2: 160, 3: 210, 4: 170, 5: 150,
+                },
                 "hidden_columns": [],
             },
         }
@@ -3945,10 +3948,20 @@ class SheetsClient:
             checked_at: datetime,
             outcome: str,
             last_verified_generation: int | None,
+            diagnostic_code: str | None = None,
     ) -> None:
         """Replace only the latest read-only reconciliation status for a date."""
+        if diagnostic_code is None:
+            safe_diagnostic = ""
+        elif (
+            not isinstance(diagnostic_code, str)
+            or diagnostic_code not in WEBULL_PNL_DIAGNOSTIC_CODES
+        ):
+            raise ValueError("Webull P&L diagnostic code is invalid.")
+        else:
+            safe_diagnostic = diagnostic_code
         columns = [
-            "Date", "Checked At ET", "Outcome",
+            "Date", "Checked At ET", "Outcome", "Diagnostic Code",
             "Last Verified Generation", "Source",
         ]
         worksheet = self.get_or_create_worksheet(
@@ -3958,6 +3971,7 @@ class SheetsClient:
             date_str,
             self._format_webull_pnl_timestamp(checked_at),
             str(outcome).strip().upper(),
+            safe_diagnostic,
             "" if last_verified_generation is None else last_verified_generation,
             "READ-ONLY WEBULL",
         ]
@@ -3966,7 +3980,7 @@ class SheetsClient:
             columns=columns,
             date_str=date_str,
             replacement_rows=[row],
-            last_column="E",
+            last_column="F",
             sheet_name="Webull P&L Status",
         )
         self.format_worksheet(worksheet)

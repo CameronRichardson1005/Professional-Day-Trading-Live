@@ -9,9 +9,11 @@ import pytest
 import trading_bot.webull_pnl_ledger as ledger_module
 from trading_bot.webull_pnl_broker import WebullPnlOrderSnapshot
 from trading_bot.webull_pnl_ledger import (
+    WebullDailyPnlSnapshot,
     WebullPnlLedgerState,
     WebullPnlLedgerStore,
     WebullPnlOpenLot,
+    WebullPnlRealizedMatch,
     WebullPnlTrade,
 )
 
@@ -40,7 +42,7 @@ def test_ledger_round_trip_preserves_verified_state(tmp_path):
         buy_price=10,
     )
     trade = WebullPnlTrade(
-        trade_key="trade-1",
+        trade_key=order.order_key,
         symbol="OPEN",
         status="OPEN",
         opened_at=now,
@@ -112,7 +114,7 @@ def verified_state(*, generation=1):
         realized_matches=(),
         trades=(
             WebullPnlTrade(
-                trade_key="trade-1",
+                trade_key=order.order_key,
                 symbol="OPEN",
                 status="OPEN",
                 opened_at=now,
@@ -132,6 +134,240 @@ def verified_state(*, generation=1):
         ),
         daily_snapshots=(),
     )
+
+
+def closed_verified_state():
+    opened_at = datetime(2026, 8, 27, 14, 0, tzinfo=UTC)
+    closed_at = datetime(2026, 8, 27, 15, 0, tzinfo=UTC)
+    verified_at = datetime(2026, 8, 27, 20, 5, tzinfo=UTC)
+    buy = WebullPnlOrderSnapshot(
+        order_key="buy-1:broker-buy-1",
+        client_order_id="buy-1",
+        broker_order_id="broker-buy-1",
+        symbol="OPEN",
+        side="BUY",
+        broker_status="FILLED",
+        total_quantity=10,
+        limit_price=10,
+        filled_quantity=10,
+        filled_price=10,
+        filled_at=opened_at,
+    )
+    sell = WebullPnlOrderSnapshot(
+        order_key="sell-1:broker-sell-1",
+        client_order_id="sell-1",
+        broker_order_id="broker-sell-1",
+        symbol="OPEN",
+        side="SELL",
+        broker_status="FILLED",
+        total_quantity=10,
+        limit_price=11,
+        filled_quantity=10,
+        filled_price=11,
+        filled_at=closed_at,
+    )
+    match = WebullPnlRealizedMatch(
+        match_key="match-1",
+        buy_order_key=buy.order_key,
+        sell_order_key=sell.order_key,
+        symbol="OPEN",
+        buy_time=opened_at,
+        sell_time=closed_at,
+        quantity=10,
+        buy_price=10,
+        sell_price=11,
+        gross_cost=100,
+        gross_proceeds=110,
+        gross_realized_pnl=10,
+        return_pct=10,
+    )
+    trade = WebullPnlTrade(
+        trade_key=buy.order_key,
+        symbol="OPEN",
+        status="CLOSED",
+        opened_at=opened_at,
+        closed_at=closed_at,
+        initial_quantity=10,
+        remaining_quantity=0,
+        buy_price=10,
+        last_sell_price=11,
+        market_price=None,
+        gross_realized_pnl=10,
+        gross_unrealized_pnl=0,
+        strategy_name=None,
+        fibonacci_target=None,
+        stop_price=None,
+        preview_match_status="UNMATCHED",
+    )
+    snapshot = WebullDailyPnlSnapshot(
+        date="2026-08-27",
+        version=1,
+        generation=1,
+        supersedes_generation=None,
+        audit_reason="BROKER_HISTORY_VERIFIED",
+        verified_at=verified_at,
+        closed_trades=1,
+        open_trades=0,
+        partial_trades=0,
+        review_trades=0,
+        gross_profit=10,
+        gross_loss=0,
+        gross_realized_pnl=10,
+        gross_unrealized_pnl=0,
+        gross_marked_pnl=10,
+    )
+    return WebullPnlLedgerState(
+        generation=1,
+        verified_at=verified_at,
+        history_start_date="2026-08-01",
+        history_end_date="2026-08-28",
+        orders=(buy, sell),
+        open_lots=(),
+        realized_matches=(match,),
+        trades=(trade,),
+        daily_snapshots=(snapshot,),
+    )
+
+
+_RELATIONAL_CASES = (
+    "order_key_composition",
+    "lot_reference",
+    "match_buy_reference",
+    "match_sell_reference",
+    "lot_trade_quantity",
+    "realized_arithmetic",
+    "snapshot_arithmetic",
+    "snapshot_counts",
+    "duplicate_open_lot",
+)
+
+
+def relationally_invalid_state(case):
+    if case in {
+        "order_key_composition",
+        "lot_reference",
+        "lot_trade_quantity",
+        "duplicate_open_lot",
+    }:
+        state = verified_state()
+        order = state.orders[0]
+        lot = state.open_lots[0]
+        trade = state.trades[0]
+        if case == "order_key_composition":
+            invalid_key = "not-composed"
+            return replace(
+                state,
+                orders=(replace(order, order_key=invalid_key),),
+                open_lots=(replace(lot, buy_order_key=invalid_key),),
+                trades=(replace(trade, trade_key=invalid_key),),
+            )
+        if case == "lot_reference":
+            return replace(
+                state,
+                open_lots=(replace(lot, buy_order_key="missing-buy"),),
+            )
+        if case == "lot_trade_quantity":
+            return replace(
+                state,
+                open_lots=(replace(lot, remaining_quantity=9),),
+            )
+        return replace(state, open_lots=(lot, lot))
+
+    state = closed_verified_state()
+    match = state.realized_matches[0]
+    snapshot = state.daily_snapshots[0]
+    if case == "match_buy_reference":
+        return replace(
+            state,
+            realized_matches=(replace(match, buy_order_key="missing-buy"),),
+        )
+    if case == "match_sell_reference":
+        return replace(
+            state,
+            realized_matches=(replace(match, sell_order_key="missing-sell"),),
+        )
+    if case == "realized_arithmetic":
+        return replace(
+            state,
+            realized_matches=(replace(match, gross_cost=99),),
+        )
+    if case == "snapshot_arithmetic":
+        return replace(
+            state,
+            daily_snapshots=(replace(snapshot, gross_marked_pnl=9),),
+        )
+    return replace(
+        state,
+        daily_snapshots=(replace(
+            snapshot,
+            closed_trades=0,
+            open_trades=1,
+        ),),
+    )
+
+
+@pytest.mark.parametrize("case", _RELATIONAL_CASES)
+def test_commit_rejects_relationally_inconsistent_candidate(case, tmp_path):
+    """Record-local validity cannot make a contradictory ledger authoritative."""
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        WebullPnlLedgerStore(tmp_path / "pnl.json").commit(
+            relationally_invalid_state(case),
+            expected_generation=None,
+        )
+
+
+def tamper_relational_payload(payload, case):
+    state = payload["state"]
+    if case == "order_key_composition":
+        state["orders"][0]["order_key"] = "not-composed"
+        state["open_lots"][0]["buy_order_key"] = "not-composed"
+        state["trades"][0]["trade_key"] = "not-composed"
+    elif case == "lot_reference":
+        state["open_lots"][0]["buy_order_key"] = "missing-buy"
+    elif case == "match_buy_reference":
+        state["realized_matches"][0]["buy_order_key"] = "missing-buy"
+    elif case == "match_sell_reference":
+        state["realized_matches"][0]["sell_order_key"] = "missing-sell"
+    elif case == "lot_trade_quantity":
+        state["open_lots"][0]["remaining_quantity"] = 9
+    elif case == "realized_arithmetic":
+        state["realized_matches"][0]["gross_cost"] = 99
+    elif case == "snapshot_arithmetic":
+        state["daily_snapshots"][0]["gross_marked_pnl"] = 9
+    elif case == "snapshot_counts":
+        state["daily_snapshots"][0]["closed_trades"] = 0
+        state["daily_snapshots"][0]["open_trades"] = 1
+    else:
+        state["open_lots"].append(dict(state["open_lots"][0]))
+
+
+@pytest.mark.parametrize("case", _RELATIONAL_CASES)
+def test_load_rejects_relationally_tampered_ledger(case, tmp_path):
+    """Restart validation must reject the same contradictions from JSON."""
+    base = (
+        verified_state()
+        if case in {
+            "order_key_composition",
+            "lot_reference",
+            "lot_trade_quantity",
+            "duplicate_open_lot",
+        }
+        else closed_verified_state()
+    )
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(base, expected_generation=None)
+    payload = json.loads(store.path.read_text(encoding="utf-8"))
+    tamper_relational_payload(payload, case)
+    store.path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        store.load()
 
 
 @pytest.mark.parametrize("number", [float("nan"), float("inf")])
@@ -162,6 +398,7 @@ def test_commit_rejects_non_finite_numbers(number, tmp_path):
 def test_load_rejects_non_standard_json_number_constants(contents, tmp_path):
     path = tmp_path / "pnl.json"
     path.write_text(contents, encoding="utf-8")
+    os.chmod(path, 0o600)
 
     with pytest.raises(
         ledger_module.WebullPnlLedgerError,
@@ -280,6 +517,19 @@ def test_commit_creates_owner_only_file_and_restarted_store_loads_it(tmp_path):
     assert WebullPnlLedgerStore(store.path).load() == state
 
 
+def test_load_rejects_existing_ledger_without_owner_only_mode(tmp_path):
+    """A permissive private-ledger mode must fail closed under the lock."""
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(verified_state(), expected_generation=None)
+    os.chmod(store.path, 0o644)
+
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_PERSISTENCE_FAILED$",
+    ):
+        store.load()
+
+
 def test_commit_normalizes_ledger_values(tmp_path):
     state = verified_state()
     unnormalized = replace(
@@ -313,8 +563,8 @@ def test_commit_normalizes_ledger_values(tmp_path):
                 initial_quantity=10.1234567,
                 remaining_quantity=10.1234567,
                 buy_price=10.1234567,
-                market_price=10.1234567,
-                gross_realized_pnl=1.234,
+                market_price=10.3555001,
+                gross_realized_pnl=0.004,
                 gross_unrealized_pnl=2.345,
             ),
         ),
@@ -329,7 +579,7 @@ def test_commit_normalizes_ledger_values(tmp_path):
     assert committed.orders[0].total_quantity == 10.123457
     assert committed.orders[0].limit_price == 10.1235
     assert committed.trades[0].status == "OPEN"
-    assert committed.trades[0].gross_realized_pnl == 1.23
+    assert committed.trades[0].gross_realized_pnl == 0.0
     assert committed.trades[0].gross_unrealized_pnl == 2.35
 
 

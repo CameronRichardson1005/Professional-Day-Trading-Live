@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from math import isfinite
@@ -24,6 +25,9 @@ ALLOWED_STATUSES = {
     "CANCELLED",
     "FAILED",
 }
+_BROKER_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9._:/@+\-]+")
+_BROKER_SYMBOL_PATTERN = re.compile(r"[A-Za-z0-9.\-]+")
+_BROKER_ENUM_PATTERN = re.compile(r"[A-Za-z_]+")
 
 
 class WebullPnlBrokerError(RuntimeError):
@@ -76,12 +80,22 @@ def _is_missing(value: object) -> bool:
     )
 
 
-def _required_text(value: object, code: str) -> str:
-    if _is_missing(value):
+def _required_text(
+    value: object,
+    code: str,
+    *,
+    pattern: re.Pattern[str] = _BROKER_IDENTIFIER_PATTERN,
+    max_length: int = 128,
+) -> str:
+    if not isinstance(value, str) or _is_missing(value):
         raise WebullPnlBrokerError(code)
 
-    text = str(value).strip()
-    if not text:
+    text = value.strip()
+    if (
+        not text
+        or len(text) > max_length
+        or pattern.fullmatch(text) is None
+    ):
         raise WebullPnlBrokerError(code)
 
     return text
@@ -156,10 +170,14 @@ def _parse_order(
     symbol = _required_text(
         order.get("symbol"),
         "PNL_HISTORY_SYMBOL_MISSING",
+        pattern=_BROKER_SYMBOL_PATTERN,
+        max_length=32,
     ).upper()
     side = _required_text(
         order.get("side"),
         "PNL_HISTORY_SIDE_UNSUPPORTED",
+        pattern=_BROKER_ENUM_PATTERN,
+        max_length=32,
     ).upper()
     if side not in {"BUY", "SELL"}:
         raise WebullPnlBrokerError("PNL_HISTORY_SIDE_UNSUPPORTED")
@@ -167,6 +185,8 @@ def _parse_order(
     status = _required_text(
         order.get("status"),
         "PNL_HISTORY_STATUS_UNSUPPORTED",
+        pattern=_BROKER_ENUM_PATTERN,
+        max_length=32,
     ).upper()
     if status not in ALLOWED_STATUSES:
         raise WebullPnlBrokerError("PNL_HISTORY_STATUS_UNSUPPORTED")
@@ -174,6 +194,8 @@ def _parse_order(
     instrument_type = _required_text(
         order.get("instrument_type"),
         "PNL_HISTORY_INSTRUMENT_UNSUPPORTED",
+        pattern=_BROKER_ENUM_PATTERN,
+        max_length=32,
     ).upper()
     if instrument_type not in {"EQUITY", "STOCK"}:
         raise WebullPnlBrokerError("PNL_HISTORY_INSTRUMENT_UNSUPPORTED")
@@ -364,6 +386,20 @@ class WebullPnlBrokerReader:
             "PNL_HISTORY_CLIENT_ID_MISSING",
         )
 
+    @staticmethod
+    def _page_client_order_ids(page: list[object]) -> tuple[str, ...]:
+        identifiers = []
+        for group in page:
+            if not isinstance(group, dict):
+                raise WebullPnlBrokerError("PNL_HISTORY_GROUP_INVALID")
+            identifiers.append(_required_text(
+                group.get("client_order_id"),
+                "PNL_HISTORY_CLIENT_ID_MISSING",
+            ))
+        if len(identifiers) != len(set(identifiers)):
+            raise WebullPnlBrokerError("PNL_HISTORY_PAGE_ORDER_INVALID")
+        return tuple(identifiers)
+
     def _read_complete_history(
         self,
         *,
@@ -374,6 +410,7 @@ class WebullPnlBrokerReader:
         history: list[object] = []
         cursor: str | None = None
         emitted_cursors: set[str] = set()
+        seen_client_order_ids: set[str] = set()
         known_orders: dict[str, WebullPnlOrderSnapshot] = {}
 
         for _ in range(self._max_pages):
@@ -400,6 +437,7 @@ class WebullPnlBrokerReader:
             if not page:
                 return history
 
+            page_client_order_ids = self._page_client_order_ids(page)
             for order in parse_webull_pnl_orders(page):
                 existing = known_orders.get(order.order_key)
                 if existing is not None and existing != order:
@@ -410,9 +448,25 @@ class WebullPnlBrokerReader:
             next_cursor = self._page_cursor(page)
             if next_cursor in emitted_cursors:
                 raise WebullPnlBrokerError("PNL_HISTORY_CURSOR_STALLED")
+            permitted_overlap = (
+                {cursor}
+                if cursor is not None
+                and page_client_order_ids[0] == cursor
+                else set()
+            )
+            if (
+                cursor is not None
+                and cursor in page_client_order_ids
+                and page_client_order_ids[0] != cursor
+            ) or (
+                set(page_client_order_ids) & seen_client_order_ids
+                - permitted_overlap
+            ):
+                raise WebullPnlBrokerError("PNL_HISTORY_PAGE_ORDER_INVALID")
 
             history.extend(page)
             emitted_cursors.add(next_cursor)
+            seen_client_order_ids.update(page_client_order_ids)
             cursor = next_cursor
 
         raise WebullPnlBrokerError("PNL_HISTORY_PAGINATION_INCOMPLETE")

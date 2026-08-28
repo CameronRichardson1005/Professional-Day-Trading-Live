@@ -46,7 +46,10 @@ WEBULL_PNL_LEDGER_FILE = (
     else PROJECT_ROOT / _WEBULL_PNL_LEDGER_RAW
 ).resolve()
 
-if not WEBULL_PNL_LEDGER_FILE.is_relative_to(_WEBULL_PNL_RUNTIME_ROOT):
+if (
+    WEBULL_PNL_LEDGER_FILE == _WEBULL_PNL_RUNTIME_ROOT
+    or not WEBULL_PNL_LEDGER_FILE.is_relative_to(_WEBULL_PNL_RUNTIME_ROOT)
+):
     raise RuntimeError(
         "WEBULL_PNL_LEDGER_FILE must remain under the project runtime directory."
     )

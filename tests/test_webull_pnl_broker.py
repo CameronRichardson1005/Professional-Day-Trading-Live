@@ -80,6 +80,32 @@ def test_strict_history_rejects_malformed_positive_fill(change, code):
         parse_webull_pnl_orders(payload)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "code"),
+    [
+        ("client_order_id", ["client-1"], "PNL_HISTORY_CLIENT_ID_MISSING"),
+        ("order_id", {"raw": "broker-1"}, "PNL_HISTORY_ORDER_ID_MISSING"),
+        ("symbol", ["OPEN"], "PNL_HISTORY_SYMBOL_MISSING"),
+        ("symbol", "OPEN\nRAW", "PNL_HISTORY_SYMBOL_MISSING"),
+        ("symbol", "A" * 33, "PNL_HISTORY_SYMBOL_MISSING"),
+        ("order_id", "A" * 129, "PNL_HISTORY_ORDER_ID_MISSING"),
+    ],
+)
+def test_history_rejects_unbounded_or_non_string_broker_text(
+    field,
+    value,
+    code,
+):
+    """Container/raw fragments must never become identities or symbols."""
+    payload = valid_positive_fill_payload()
+    payload[0]["orders"][0][field] = value
+    if field == "client_order_id":
+        payload[0]["client_order_id"] = value
+
+    with pytest.raises(WebullPnlBrokerError, match=f"^{code}$"):
+        parse_webull_pnl_orders(payload)
+
+
 def test_history_rejects_conflicting_duplicate_order_identity():
     """Fails if a pagination duplicate changes a broker order's facts."""
     payload = valid_positive_fill_payload()
@@ -293,6 +319,36 @@ def test_reader_rejects_contradictory_boundary_duplicate():
                     FakeResponse([]),
                 ],
             ),
+        ).get_snapshot(start_date="2026-08-01", end_date="2026-08-27")
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [
+            FakeResponse([order_group(0), order_group(1)]),
+            FakeResponse([order_group(2), order_group(1), order_group(3)]),
+            FakeResponse([]),
+        ],
+        [
+            FakeResponse([order_group(0), order_group(1)]),
+            FakeResponse([order_group(1), order_group(0), order_group(2)]),
+            FakeResponse([]),
+        ],
+        [
+            FakeResponse([order_group(0), order_group(1), order_group(0)]),
+            FakeResponse([]),
+        ],
+    ],
+)
+def test_reader_rejects_reordered_or_overlapping_history_pages(pages):
+    """Only an exact first-item cursor boundary may overlap adjacent pages."""
+    with pytest.raises(
+        WebullPnlBrokerError,
+        match="^PNL_HISTORY_PAGE_ORDER_INVALID$",
+    ):
+        WebullPnlBrokerReader(
+            trade_client=trade_client(pages=pages),
         ).get_snapshot(start_date="2026-08-01", end_date="2026-08-27")
 
 

@@ -39,7 +39,12 @@ def test_enabled_pnl_requires_valid_history_start(value):
 
 @pytest.mark.parametrize(
     "path",
-    ["trading_bot/file.json", "tests/file.json", "runtime/../file.json"],
+    [
+        "trading_bot/file.json",
+        "tests/file.json",
+        "runtime/../file.json",
+        "runtime",
+    ],
 )
 def test_pnl_ledger_path_must_remain_under_runtime(path):
     result = import_config_with(WEBULL_PNL_LEDGER_FILE=path)

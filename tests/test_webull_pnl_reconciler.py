@@ -5,6 +5,7 @@ import pytest
 from zoneinfo import ZoneInfo
 
 from trading_bot.webull_pnl_broker import (
+    WebullPnlBrokerError,
     WebullPnlBrokerSnapshot,
     WebullPnlOrderSnapshot,
     WebullPnlPositionSnapshot,
@@ -102,6 +103,73 @@ def test_buy_one_day_and_sell_later_realizes_on_sell_date():
     assert state.trades[0].gross_realized_pnl == 5.00
     assert state.daily_snapshots[-1].gross_realized_pnl == 5.00
     assert state.daily_snapshots[-1].gross_unrealized_pnl == 0.00
+
+
+def test_daily_snapshot_separates_gross_profit_and_loss_before_netting():
+    """A mixed day must retain both winning and losing gross components."""
+    state = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(
+                filled_order(
+                    "buy-open", "BUY", 10, 10,
+                    "2026-08-27T14:00:00Z", symbol="OPEN",
+                ),
+                filled_order(
+                    "sell-open", "SELL", 10, 11,
+                    "2026-08-27T15:00:00Z", symbol="OPEN",
+                ),
+                filled_order(
+                    "buy-rivn", "BUY", 4, 20,
+                    "2026-08-27T16:00:00Z", symbol="RIVN",
+                ),
+                filled_order(
+                    "sell-rivn", "SELL", 4, 19,
+                    "2026-08-27T17:00:00Z", symbol="RIVN",
+                ),
+            ),
+            positions=(),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+
+    snapshot = state.daily_snapshots[-1]
+    assert snapshot.gross_profit == 10.00
+    assert snapshot.gross_loss == -4.00
+    assert snapshot.gross_realized_pnl == 6.00
+
+
+def test_tiny_fractional_match_uses_unrounded_cost_for_return_percentage():
+    """A positive sub-cent lot must not divide by its rounded stored cost."""
+    state = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(
+                filled_order(
+                    "buy-1", "BUY", 0.000002, 1,
+                    "2026-08-27T14:00:00Z",
+                ),
+                filled_order(
+                    "sell-1", "SELL", 0.000002, 1.5,
+                    "2026-08-27T15:00:00Z",
+                ),
+            ),
+            positions=(),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+
+    match = state.realized_matches[0]
+    assert match.gross_cost == 0.00
+    assert match.gross_proceeds == 0.00
+    assert match.gross_realized_pnl == 0.00
+    assert match.return_pct == 50.00
 
 
 def test_fibonacci_not_hit_stays_open_with_unrealized_mark():
@@ -344,6 +412,36 @@ class FakeBrokerReader:
         return self.snapshot
 
 
+@pytest.mark.parametrize(
+    ("broker_code", "diagnostic_code"),
+    [
+        ("PNL_HISTORY_CURSOR_STALLED", "BROKER_HISTORY_INCOMPLETE"),
+        ("PNL_HISTORY_REQUEST_FAILED", "BROKER_DATA_UNAVAILABLE"),
+        ("PNL_HISTORY_IDENTITY_CONFLICT", "BROKER_HISTORY_CONFLICT"),
+        ("PNL_HISTORY_NUMBER_INVALID", "BROKER_HISTORY_INVALID"),
+    ],
+)
+def test_review_result_maps_broker_failures_to_allowlisted_diagnostic(
+    broker_code,
+    diagnostic_code,
+    tmp_path,
+):
+    """Review classification must retain a safe operational failure code."""
+    class FailingBrokerReader:
+        def get_snapshot(self, **_kwargs):
+            raise WebullPnlBrokerError(broker_code)
+
+    result = WebullPnlReconciler(
+        store=WebullPnlLedgerStore(tmp_path / "pnl.json"),
+        broker_reader=FailingBrokerReader(),
+        history_start_date="2026-08-01",
+    ).reconcile(target_date="2026-08-27", final_mark=True)
+
+    assert result.verified is False
+    assert result.outcome == "REVIEW_REQUIRED"
+    assert result.diagnostic_code == diagnostic_code
+
+
 def test_service_failure_preserves_last_verified_ledger_bytes(tmp_path):
     """Fails if a failed reconcile commits any partial or replacement ledger."""
     store = WebullPnlLedgerStore(tmp_path / "pnl.json")
@@ -376,6 +474,48 @@ def test_service_failure_preserves_last_verified_ledger_bytes(tmp_path):
     assert result.state == verified
     assert result.daily_snapshot is None
     assert store.path.read_bytes() == before
+
+
+def test_service_exposes_every_snapshot_appended_by_committed_generation(
+    tmp_path,
+):
+    """Callers must receive historical corrections as well as today's row."""
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    previous = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.50),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    store.commit(previous, expected_generation=None)
+    late_sell = filled_order(
+        "sell-1", "SELL", 10, 11, "2026-08-27T15:00:00Z"
+    )
+
+    result = WebullPnlReconciler(
+        store=store,
+        broker_reader=FakeBrokerReader(broker_snapshot(
+            orders=(buy, late_sell),
+            positions=(),
+            observed_at="2026-08-28T20:05:00Z",
+        )),
+        history_start_date="2026-08-01",
+    ).reconcile(target_date="2026-08-28", final_mark=True)
+
+    assert result.verified is True
+    assert [
+        (snapshot.date, snapshot.version)
+        for snapshot in result.appended_daily_snapshots
+    ] == [
+        ("2026-08-27", 2),
+        ("2026-08-28", 1),
+    ]
 
 
 def test_sell_without_long_inventory_fails_closed():
@@ -488,6 +628,43 @@ def test_service_replay_preserves_verified_ledger_bytes(tmp_path):
 
     assert result.verified is True
     assert result.state == verified
+    assert store.path.read_bytes() == before
+
+
+def test_equivalent_limit_price_precision_does_not_create_replay_generation(
+    tmp_path,
+):
+    """Broker precision beyond four decimals must not churn the ledger."""
+    first_order = replace(
+        filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z"),
+        limit_price=10.123456,
+    )
+    first_broker = broker_snapshot(
+        orders=(first_order,),
+        positions=(position("OPEN", 10, 10.25),),
+        observed_at="2026-08-27T20:05:00Z",
+    )
+    reader = FakeBrokerReader(first_broker)
+    store = WebullPnlLedgerStore(tmp_path / "pnl.json")
+    service = WebullPnlReconciler(
+        store=store,
+        broker_reader=reader,
+        history_start_date="2026-08-01",
+    )
+    first = service.reconcile(target_date="2026-08-27", final_mark=True)
+    before = store.path.read_bytes()
+    reader.snapshot = replace(
+        first_broker,
+        orders=(replace(first_order, limit_price=10.12349),),
+        observed_at=datetime(2026, 8, 27, 20, 10, tzinfo=UTC),
+    )
+
+    replay = service.reconcile(target_date="2026-08-27", final_mark=True)
+
+    assert first.verified is True
+    assert replay.verified is True
+    assert replay.state.generation == 1
+    assert replay.state.orders[0].limit_price == 10.1235
     assert store.path.read_bytes() == before
 
 
@@ -666,6 +843,146 @@ def test_later_reconciliation_versions_every_affected_historical_date():
     assert corrected_snapshot.supersedes_generation == 1
     assert corrected_snapshot.audit_reason == "BROKER_HISTORY_CORRECTION"
     assert state.daily_snapshots[-1].audit_reason == "BROKER_HISTORY_VERIFIED"
+
+
+def test_new_prior_day_sell_versions_its_existing_daily_snapshot():
+    """A late broker SELL must correct the actual SELL date, not only today."""
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    day_one = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-26T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=True,
+    )
+    day_two = build_webull_pnl_state(
+        previous=day_one,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.50),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    late_sell = filled_order(
+        "sell-1", "SELL", 10, 11, "2026-08-27T15:00:00Z"
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=day_two,
+        broker=broker_snapshot(
+            orders=(buy, late_sell),
+            positions=(),
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    sell_day = [
+        snapshot for snapshot in corrected.daily_snapshots
+        if snapshot.date == "2026-08-27"
+    ]
+    assert [snapshot.version for snapshot in sell_day] == [1, 2]
+    assert sell_day[-1].audit_reason == "BROKER_HISTORY_CORRECTION"
+    assert sell_day[-1].gross_profit == 10.00
+    assert sell_day[-1].gross_loss == 0.00
+    assert sell_day[-1].gross_realized_pnl == 10.00
+    assert sell_day[-1].open_trades == 0
+    assert sell_day[-1].closed_trades == 1
+
+
+def test_late_history_does_not_invent_an_unmarked_daily_snapshot():
+    """Only dates with a durable prior snapshot can be superseded."""
+    known_buy = filled_order(
+        "buy-known", "BUY", 10, 10, "2026-08-27T14:00:00Z"
+    )
+    prior = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(known_buy,),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    late_buy = filled_order(
+        "buy-late", "BUY", 10, 9, "2026-08-26T14:00:00Z"
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=prior,
+        broker=broker_snapshot(
+            orders=(late_buy, known_buy),
+            positions=(position("OPEN", 20, 10.50),),
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    assert [snapshot.date for snapshot in corrected.daily_snapshots] == [
+        "2026-08-27",
+        "2026-08-27",
+        "2026-08-28",
+    ]
+
+
+def test_post_final_mark_cumulative_sell_advance_versions_same_day_snapshot():
+    """Accepted same-day cumulative progress must supersede the final mark."""
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-27T14:00:00Z")
+    partial_sell = replace(
+        filled_order("sell-1", "SELL", 4, 11, "2026-08-27T19:00:00Z"),
+        broker_status="PARTIAL_FILLED",
+        total_quantity=10,
+    )
+    marked = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy, partial_sell),
+            positions=(position("OPEN", 6, 10.50),),
+            observed_at="2026-08-27T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+    completed_sell = replace(
+        partial_sell,
+        broker_status="FILLED",
+        filled_quantity=10,
+        filled_at=datetime(2026, 8, 27, 20, 6, tzinfo=UTC),
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=marked,
+        broker=broker_snapshot(
+            orders=(buy, completed_sell),
+            positions=(),
+            observed_at="2026-08-27T20:10:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-27",
+        final_mark=True,
+    )
+
+    assert [snapshot.version for snapshot in corrected.daily_snapshots] == [1, 2]
+    latest = corrected.daily_snapshots[-1]
+    assert latest.audit_reason == "BROKER_HISTORY_CORRECTION"
+    assert latest.gross_realized_pnl == 10.00
+    assert latest.gross_unrealized_pnl == 0.00
+    assert latest.open_trades == 0
+    assert latest.closed_trades == 1
 
 
 def test_buy_price_correction_versions_each_affected_day_as_of_that_day():
@@ -874,7 +1191,7 @@ def test_buy_cost_correction_uses_inventory_at_mark_before_post_mark_sell():
         snapshot for snapshot in corrected.daily_snapshots
         if snapshot.date == "2026-08-27"
     ]
-    assert [snapshot.version for snapshot in prior_day] == [1, 2]
+    assert [snapshot.version for snapshot in prior_day] == [1, 2, 3]
     assert prior_day[-1].gross_unrealized_pnl == 7.50
     assert prior_day[-1].gross_marked_pnl == 22.50
 

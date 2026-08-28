@@ -2019,12 +2019,14 @@ class TradingBot:
     @staticmethod
     def _webull_pnl_review_result(
             state=None,
+            diagnostic_code: str = "RECONCILIATION_FAILED",
     ) -> WebullPnlReconciliationResult:
         return WebullPnlReconciliationResult(
             verified=False,
             outcome="REVIEW_REQUIRED",
             state=state,
             daily_snapshot=None,
+            diagnostic_code=diagnostic_code,
         )
 
     def write_webull_synced_pnl(
@@ -2037,62 +2039,101 @@ class TradingBot:
         """Reconcile read-only Webull truth and project only verified results."""
         checked_at = datetime.now(UTC)
         try:
-            self.initialise_trading_sheets()
-        except Exception:
-            return self._webull_pnl_review_result()
-        if self.trading_sheets is None:
-            return self._webull_pnl_review_result()
-
-        try:
             active = reconciler or self._build_webull_pnl_reconciler()
             candidate = active.reconcile(
                 target_date=date_str,
                 final_mark=final_mark,
             )
         except Exception:
-            candidate = self._webull_pnl_review_result()
+            candidate = self._webull_pnl_review_result(
+                diagnostic_code="RECONCILIATION_FAILED"
+            )
 
         if not isinstance(candidate, WebullPnlReconciliationResult):
-            candidate = self._webull_pnl_review_result()
+            candidate = self._webull_pnl_review_result(
+                diagnostic_code="RECONCILIATION_RESULT_INVALID"
+            )
         elif candidate.verified and (
             candidate.state is None or candidate.outcome != "VERIFIED"
         ):
-            candidate = self._webull_pnl_review_result(candidate.state)
+            candidate = self._webull_pnl_review_result(
+                candidate.state,
+                diagnostic_code="RECONCILIATION_RESULT_INVALID",
+            )
         elif not candidate.verified and candidate.outcome == "VERIFIED":
-            candidate = self._webull_pnl_review_result(candidate.state)
+            candidate = self._webull_pnl_review_result(
+                candidate.state,
+                diagnostic_code="RECONCILIATION_RESULT_INVALID",
+            )
 
-        def write_status(value: WebullPnlReconciliationResult) -> None:
+        try:
+            self.initialise_trading_sheets()
+        except Exception:
+            return candidate
+        sheets = self.trading_sheets
+        if sheets is None:
+            return candidate
+
+        def write_status(
+                value: WebullPnlReconciliationResult,
+                *,
+                diagnostic_code: str | None = None,
+        ) -> None:
             generation = (
                 None if value.state is None else value.state.generation
             )
-            self.trading_sheets.write_webull_pnl_reconciliation_status(
+            sheets.write_webull_pnl_reconciliation_status(
                 date_str=date_str,
                 checked_at=checked_at,
                 outcome=value.outcome,
                 last_verified_generation=generation,
+                diagnostic_code=(
+                    value.diagnostic_code
+                    if diagnostic_code is None
+                    else diagnostic_code
+                ),
             )
 
-        try:
-            if not candidate.verified:
+        if not candidate.verified:
+            try:
                 write_status(candidate)
-                return candidate
-            self.trading_sheets.write_webull_pnl_positions(
+            except Exception:
+                pass
+            return candidate
+
+        try:
+            sheets.write_webull_pnl_positions(
                 date_str=date_str,
                 trades=candidate.state.trades,
             )
-            if candidate.daily_snapshot is not None:
-                self.trading_sheets.write_webull_pnl_daily_snapshot(
-                    candidate.daily_snapshot
-                )
+            state_snapshots = getattr(
+                candidate.state, "daily_snapshots", (),
+            )
+            latest_by_date = {}
+            for snapshot in state_snapshots:
+                existing = latest_by_date.get(snapshot.date)
+                if existing is None or snapshot.version > existing.version:
+                    latest_by_date[snapshot.date] = snapshot
+            snapshots = tuple(
+                latest_by_date[item] for item in sorted(latest_by_date)
+            )
+            if not snapshots:
+                snapshots = candidate.appended_daily_snapshots
+            if not snapshots and candidate.daily_snapshot is not None:
+                snapshots = (candidate.daily_snapshot,)
+            for snapshot in snapshots:
+                sheets.write_webull_pnl_daily_snapshot(snapshot)
             write_status(candidate)
             return candidate
         except Exception:
-            failed = self._webull_pnl_review_result(candidate.state)
             try:
-                write_status(failed)
+                write_status(
+                    candidate,
+                    diagnostic_code="SHEETS_PROJECTION_FAILED",
+                )
             except Exception:
                 pass
-            return failed
+            return candidate
 
     def _run_webull_pnl_startup(self, date_str: str) -> None:
         if not WEBULL_PNL_LEDGER_ENABLED:

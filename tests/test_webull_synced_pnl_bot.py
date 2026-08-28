@@ -38,7 +38,7 @@ def make_bot():
     return bot
 
 
-def result(*, verified=True, daily=True):
+def result(*, verified=True, daily=True, diagnostic_code=None):
     snapshot = SimpleNamespace(date="2026-08-27") if daily else None
     state = SimpleNamespace(generation=4, trades=("trade",))
     return WebullPnlReconciliationResult(
@@ -46,6 +46,8 @@ def result(*, verified=True, daily=True):
         outcome="VERIFIED" if verified else "REVIEW_REQUIRED",
         state=state,
         daily_snapshot=snapshot,
+        diagnostic_code=diagnostic_code,
+        appended_daily_snapshots=(() if snapshot is None else (snapshot,)),
     )
 
 
@@ -80,14 +82,123 @@ def test_success_without_daily_snapshot_writes_status_and_positions_only():
     ]
 
 
+def test_success_projects_every_snapshot_appended_by_reconciliation():
+    bot = make_bot()
+    historical = SimpleNamespace(date="2026-08-26")
+    target = SimpleNamespace(date="2026-08-27")
+    candidate = WebullPnlReconciliationResult(
+        verified=True,
+        outcome="VERIFIED",
+        state=SimpleNamespace(generation=4, trades=("trade",)),
+        daily_snapshot=target,
+        appended_daily_snapshots=(historical, target),
+    )
+
+    bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=True,
+        reconciler=FakeReconciler(candidate),
+    )
+
+    assert [
+        value for name, value in bot.trading_sheets.calls if name == "daily"
+    ] == [historical, target]
+
+
+def test_unchanged_startup_retries_latest_historical_snapshot_projection():
+    superseded = SimpleNamespace(
+        date="2026-08-26", version=1, generation=2,
+    )
+    corrected = SimpleNamespace(
+        date="2026-08-26", version=2, generation=4,
+    )
+    candidate = WebullPnlReconciliationResult(
+        verified=True,
+        outcome="VERIFIED",
+        state=SimpleNamespace(
+            generation=4,
+            trades=("trade",),
+            daily_snapshots=(superseded, corrected),
+        ),
+        daily_snapshot=None,
+        appended_daily_snapshots=(),
+    )
+    bot = make_bot()
+
+    bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=False,
+        reconciler=FakeReconciler(candidate),
+    )
+
+    assert [
+        value for name, value in bot.trading_sheets.calls if name == "daily"
+    ] == [corrected]
+
+
 def test_failed_reconciliation_writes_status_only():
     bot = make_bot()
     bot.write_webull_synced_pnl(
         date_str="2026-08-27",
         final_mark=True,
-        reconciler=FakeReconciler(result(verified=False, daily=False)),
+        reconciler=FakeReconciler(result(
+            verified=False,
+            daily=False,
+            diagnostic_code="BROKER_HISTORY_INCOMPLETE",
+        )),
     )
     assert [name for name, _ in bot.trading_sheets.calls] == ["status"]
+    assert bot.trading_sheets.calls[0][1]["diagnostic_code"] == (
+        "BROKER_HISTORY_INCOMPLETE"
+    )
+
+
+def test_sheets_initialisation_failure_does_not_block_broker_reconciliation():
+    bot = object.__new__(TradingBot)
+    bot.trading_sheets = None
+    bot.initialise_trading_sheets = lambda: (_ for _ in ()).throw(
+        RuntimeError("approvalToken=secret")
+    )
+    candidate = result()
+    reconciler = FakeReconciler(candidate)
+
+    returned = bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=True,
+        reconciler=reconciler,
+    )
+
+    assert reconciler.calls == [{
+        "target_date": "2026-08-27", "final_mark": True,
+    }]
+    assert returned is candidate
+    assert returned.verified is True
+
+
+def test_projection_failure_preserves_verified_broker_result():
+    class FailingSheets(FakeSheets):
+        def write_webull_pnl_positions(self, **kwargs):
+            self.calls.append(("positions", kwargs))
+            raise RuntimeError("rawResponse=secret")
+
+    bot = make_bot()
+    bot.trading_sheets = FailingSheets()
+    candidate = result()
+
+    returned = bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=True,
+        reconciler=FakeReconciler(candidate),
+    )
+
+    assert returned is candidate
+    assert returned.verified is True
+    assert [name for name, _ in bot.trading_sheets.calls] == [
+        "positions", "status",
+    ]
+    status = bot.trading_sheets.calls[-1][1]
+    assert status["outcome"] == "VERIFIED"
+    assert status["diagnostic_code"] == "SHEETS_PROJECTION_FAILED"
 
 
 def test_reconciler_exception_replaces_stale_status_with_review_required():

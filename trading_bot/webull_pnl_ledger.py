@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -9,6 +10,7 @@ from fcntl import LOCK_EX, LOCK_SH, LOCK_UN, flock
 from math import isfinite
 from pathlib import Path
 from typing import Any, Iterator
+from zoneinfo import ZoneInfo
 
 from .webull_pnl_broker import ALLOWED_STATUSES, WebullPnlOrderSnapshot
 
@@ -114,6 +116,7 @@ _TRADE_STATUSES = {
 _SENSITIVE_KEYS = {
     "accountid", "appsecret", "approvaltoken", "rawresponse", "credentials"
 }
+_EASTERN = ZoneInfo("America/New_York")
 
 
 def _invalid() -> WebullPnlLedgerError:
@@ -383,6 +386,299 @@ def _unique(values: tuple[object, ...], attribute: str) -> None:
         raise _invalid()
 
 
+def _source_order_key(event_key: str) -> str:
+    marker = "#fill-"
+    if marker not in event_key:
+        return event_key
+    source_key, sequence = event_key.rsplit(marker, 1)
+    if (
+        not source_key
+        or not sequence.isascii()
+        or not sequence.isdigit()
+        or int(sequence) < 2
+        or sequence != str(int(sequence))
+    ):
+        raise _invalid()
+    return source_key
+
+
+def _snapshot_trade_counts(
+    *,
+    snapshot_date: date,
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> tuple[int, int, int, int]:
+    open_count = partial_count = closed_count = review_count = 0
+    for trade in trades:
+        if trade.opened_at.astimezone(_EASTERN).date() > snapshot_date:
+            continue
+        if trade.status == "REVIEW REQUIRED":
+            review_count += 1
+            continue
+        sold = round(sum(
+            match.quantity
+            for match in matches
+            if match.buy_order_key == trade.trade_key
+            and match.sell_time.astimezone(_EASTERN).date() <= snapshot_date
+        ), 6)
+        remaining = round(trade.initial_quantity - sold, 6)
+        if remaining < 0:
+            raise _invalid()
+        if remaining == 0:
+            closed_count += 1
+        elif sold == 0:
+            open_count += 1
+        else:
+            partial_count += 1
+    return open_count, partial_count, closed_count, review_count
+
+
+def _validate_relations(
+    *,
+    history_start: str,
+    history_end: str,
+    orders: tuple[WebullPnlOrderSnapshot, ...],
+    lots: tuple[WebullPnlOpenLot, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+    trades: tuple[WebullPnlTrade, ...],
+    snapshots: tuple[WebullDailyPnlSnapshot, ...],
+) -> None:
+    orders_by_key = {order.order_key: order for order in orders}
+    for order in orders:
+        if order.order_key != (
+            f"{order.client_order_id}:{order.broker_order_id}"
+        ):
+            raise _invalid()
+
+    _unique(lots, "buy_order_key")
+    lots_by_key = {lot.buy_order_key: lot for lot in lots}
+    trades_by_key = {trade.trade_key: trade for trade in trades}
+    trades_by_source: dict[str, list[WebullPnlTrade]] = {}
+    for trade in trades:
+        source_key = _source_order_key(trade.trade_key)
+        source_order = orders_by_key.get(source_key)
+        if (
+            source_order is None
+            or source_order.side != "BUY"
+            or trade.symbol != source_order.symbol
+            or trade.buy_price != source_order.filled_price
+            or trade.opened_at > source_order.filled_at
+        ):
+            raise _invalid()
+        trades_by_source.setdefault(source_key, []).append(trade)
+
+    for order in orders:
+        if order.side != "BUY":
+            continue
+        source_trades = trades_by_source.get(order.order_key, [])
+        if round(sum(
+            trade.initial_quantity for trade in source_trades
+        ), 6) != order.filled_quantity:
+            raise _invalid()
+
+    matches_by_trade: dict[str, list[WebullPnlRealizedMatch]] = {}
+    sold_by_source: dict[str, float] = {}
+    for match in matches:
+        trade = trades_by_key.get(match.buy_order_key)
+        sell_source_key = _source_order_key(match.sell_order_key)
+        sell_order = orders_by_key.get(sell_source_key)
+        if (
+            trade is None
+            or sell_order is None
+            or sell_order.side != "SELL"
+            or match.symbol != trade.symbol
+            or match.symbol != sell_order.symbol
+            or match.buy_time != trade.opened_at
+            or match.buy_price != trade.buy_price
+            or match.sell_price != sell_order.filled_price
+            or match.sell_time > sell_order.filled_at
+        ):
+            raise _invalid()
+        unrounded_cost = match.quantity * match.buy_price
+        unrounded_proceeds = match.quantity * match.sell_price
+        expected_cost = round(unrounded_cost, 2)
+        expected_proceeds = round(unrounded_proceeds, 2)
+        if (
+            match.gross_cost != expected_cost
+            or match.gross_proceeds != expected_proceeds
+            or match.gross_realized_pnl
+            != round(expected_proceeds - expected_cost, 2)
+            or match.return_pct != round(
+                (unrounded_proceeds - unrounded_cost)
+                / unrounded_cost * 100,
+                2,
+            )
+        ):
+            raise _invalid()
+        matches_by_trade.setdefault(match.buy_order_key, []).append(match)
+        sold_by_source[sell_source_key] = round(
+            sold_by_source.get(sell_source_key, 0.0) + match.quantity,
+            6,
+        )
+
+    for order in orders:
+        if (
+            order.side == "SELL"
+            and sold_by_source.get(order.order_key, 0.0)
+            != order.filled_quantity
+        ):
+            raise _invalid()
+
+    for trade in trades:
+        trade_matches = matches_by_trade.get(trade.trade_key, [])
+        sold = round(sum(match.quantity for match in trade_matches), 6)
+        expected_remaining = round(trade.initial_quantity - sold, 6)
+        if expected_remaining < 0:
+            raise _invalid()
+        expected_realized = round(sum(
+            match.gross_realized_pnl for match in trade_matches
+        ), 2)
+        if (
+            trade.remaining_quantity != expected_remaining
+            or trade.gross_realized_pnl != expected_realized
+        ):
+            raise _invalid()
+
+        if expected_remaining == 0:
+            expected_status = "CLOSED"
+        elif not trade_matches:
+            expected_status = "OPEN"
+        else:
+            expected_status = "PARTIALLY CLOSED"
+        if (
+            trade.status != "REVIEW REQUIRED"
+            and trade.status != expected_status
+        ):
+            raise _invalid()
+
+        latest_match = max(
+            trade_matches,
+            key=lambda item: (
+                item.sell_time, item.sell_order_key, item.match_key
+            ),
+            default=None,
+        )
+        if expected_status == "CLOSED":
+            if (
+                latest_match is None
+                or trade.closed_at != latest_match.sell_time
+                or trade.last_sell_price != latest_match.sell_price
+            ):
+                raise _invalid()
+        elif trade.closed_at is not None:
+            raise _invalid()
+        if (
+            latest_match is None and trade.last_sell_price is not None
+        ) or (
+            latest_match is not None
+            and trade.last_sell_price != latest_match.sell_price
+        ):
+            raise _invalid()
+
+        lot = lots_by_key.get(trade.trade_key)
+        if expected_remaining == 0:
+            if lot is not None:
+                raise _invalid()
+        elif (
+            lot is None
+            or lot.symbol != trade.symbol
+            or lot.opened_at != trade.opened_at
+            or lot.initial_quantity != trade.initial_quantity
+            or lot.remaining_quantity != expected_remaining
+            or lot.buy_price != trade.buy_price
+        ):
+            raise _invalid()
+
+        if expected_remaining == 0:
+            if (
+                trade.market_price is not None
+                or trade.gross_unrealized_pnl != 0.0
+            ):
+                raise _invalid()
+        elif trade.market_price is None:
+            if trade.gross_unrealized_pnl is not None:
+                raise _invalid()
+        elif trade.gross_unrealized_pnl != round(
+            expected_remaining * (trade.market_price - trade.buy_price),
+            2,
+        ):
+            raise _invalid()
+
+    for lot in lots:
+        if lot.buy_order_key not in trades_by_key:
+            raise _invalid()
+
+    snapshots_by_date: dict[str, list[WebullDailyPnlSnapshot]] = {}
+    for snapshot in snapshots:
+        if not history_start <= snapshot.date < history_end:
+            raise _invalid()
+        if (
+            snapshot.gross_loss > 0
+            or snapshot.gross_realized_pnl
+            != round(snapshot.gross_profit + snapshot.gross_loss, 2)
+        ):
+            raise _invalid()
+        if snapshot.gross_unrealized_pnl is None:
+            if snapshot.gross_marked_pnl is not None:
+                raise _invalid()
+        elif snapshot.gross_marked_pnl != round(
+            snapshot.gross_realized_pnl
+            + snapshot.gross_unrealized_pnl,
+            2,
+        ):
+            raise _invalid()
+        snapshots_by_date.setdefault(snapshot.date, []).append(snapshot)
+
+    for snapshot_date_text, date_snapshots in snapshots_by_date.items():
+        ordered = sorted(date_snapshots, key=lambda item: item.version)
+        for index, snapshot in enumerate(ordered):
+            previous = None if index == 0 else ordered[index - 1]
+            if (
+                (previous is None and snapshot.supersedes_generation is not None)
+                or (
+                    previous is not None
+                    and snapshot.supersedes_generation != previous.generation
+                )
+                or (
+                    previous is not None
+                    and snapshot.generation <= previous.generation
+                )
+            ):
+                raise _invalid()
+
+        latest = ordered[-1]
+        snapshot_date = date.fromisoformat(snapshot_date_text)
+        daily_results = tuple(
+            match.gross_realized_pnl
+            for match in matches
+            if match.sell_time.astimezone(_EASTERN).date() == snapshot_date
+        )
+        expected_profit = round(sum(
+            result for result in daily_results if result > 0
+        ), 2)
+        expected_loss = round(sum(
+            result for result in daily_results if result < 0
+        ), 2)
+        counts = _snapshot_trade_counts(
+            snapshot_date=snapshot_date,
+            trades=trades,
+            matches=matches,
+        )
+        if (
+            latest.gross_profit != expected_profit
+            or latest.gross_loss != expected_loss
+            or latest.gross_realized_pnl
+            != round(expected_profit + expected_loss, 2)
+            or (
+                latest.open_trades,
+                latest.partial_trades,
+                latest.closed_trades,
+                latest.review_trades,
+            ) != counts
+        ):
+            raise _invalid()
+
+
 def _validate_state(value: object) -> WebullPnlLedgerState:
     if not isinstance(value, WebullPnlLedgerState):
         raise _invalid()
@@ -416,6 +712,15 @@ def _validate_state(value: object) -> WebullPnlLedgerState:
         for versions in versions_by_date.values()
     ):
         raise _invalid()
+    _validate_relations(
+        history_start=history_start,
+        history_end=history_end,
+        orders=orders,
+        lots=lots,
+        matches=matches,
+        trades=trades,
+        snapshots=snapshots,
+    )
     return WebullPnlLedgerState(
         generation=generation,
         verified_at=_timestamp(value.verified_at),
@@ -569,6 +874,17 @@ class WebullPnlLedgerStore:
     def _load_unlocked(self) -> WebullPnlLedgerState | None:
         if not self.path.exists():
             return None
+        try:
+            if stat.S_IMODE(self.path.stat().st_mode) != 0o600:
+                raise WebullPnlLedgerError(
+                    "PNL_LEDGER_PERSISTENCE_FAILED"
+                )
+        except WebullPnlLedgerError:
+            raise
+        except OSError as error:
+            raise WebullPnlLedgerError(
+                "PNL_LEDGER_PERSISTENCE_FAILED"
+            ) from error
         try:
             payload = json.loads(
                 self.path.read_text(encoding="utf-8"),

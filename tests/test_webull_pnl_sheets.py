@@ -105,7 +105,8 @@ def test_daily_and_status_projection_emit_audited_rows():
     client.write_webull_pnl_reconciliation_status(
         date_str="2026-08-27",
         checked_at=datetime(2026, 8, 27, 20, 6, tzinfo=UTC),
-        outcome="VERIFIED",
+        outcome="REVIEW_REQUIRED",
+        diagnostic_code="BROKER_HISTORY_INCOMPLETE",
         last_verified_generation=4,
     )
 
@@ -123,7 +124,8 @@ def test_daily_and_status_projection_emit_audited_rows():
     assert status["replacement_rows"] == [[
         "2026-08-27",
         "2026-08-27 16:06:00",
-        "VERIFIED",
+        "REVIEW_REQUIRED",
+        "BROKER_HISTORY_INCOMPLETE",
         4,
         "READ-ONLY WEBULL",
     ]]
@@ -155,7 +157,7 @@ def test_projection_rows_are_idempotent_and_secret_free():
     assert calls[2]["replacement_rows"] == calls[5]["replacement_rows"]
     assert calls[0]["replacement_rows"][0][10] == ""
     assert calls[0]["replacement_rows"][0][12] == ""
-    assert calls[2]["replacement_rows"][0][3] == ""
+    assert calls[2]["replacement_rows"][0][4] == ""
 
     emitted = json.dumps([
         {"columns": call["columns"], "rows": call["replacement_rows"]}
