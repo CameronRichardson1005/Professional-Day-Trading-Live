@@ -30,6 +30,9 @@ class FakeSheets:
     def write_webull_pnl_daily_snapshot(self, snapshot):
         self.calls.append(("daily", snapshot))
 
+    def write_webull_pnl_daily_snapshots(self, snapshots):
+        self.calls.append(("daily_batch", snapshots))
+
 
 def make_bot():
     bot = object.__new__(TradingBot)
@@ -66,7 +69,7 @@ def test_success_writes_status_positions_and_optional_daily_snapshot():
         "target_date": "2026-08-27", "final_mark": True,
     }]
     assert [name for name, _ in bot.trading_sheets.calls] == [
-        "positions", "daily", "status",
+        "positions", "daily_batch", "status",
     ]
 
 
@@ -101,8 +104,9 @@ def test_success_projects_every_snapshot_appended_by_reconciliation():
     )
 
     assert [
-        value for name, value in bot.trading_sheets.calls if name == "daily"
-    ] == [historical, target]
+        value for name, value in bot.trading_sheets.calls
+        if name == "daily_batch"
+    ] == [(historical, target)]
 
 
 def test_unchanged_startup_retries_latest_historical_snapshot_projection():
@@ -132,8 +136,39 @@ def test_unchanged_startup_retries_latest_historical_snapshot_projection():
     )
 
     assert [
-        value for name, value in bot.trading_sheets.calls if name == "daily"
-    ] == [corrected]
+        value for name, value in bot.trading_sheets.calls
+        if name == "daily_batch"
+    ] == [(corrected,)]
+
+
+def test_all_latest_daily_rows_use_one_batch_projection_call():
+    first = SimpleNamespace(date="2026-08-26", version=1, generation=3)
+    corrected = SimpleNamespace(date="2026-08-26", version=2, generation=4)
+    current = SimpleNamespace(date="2026-08-27", version=1, generation=4)
+    candidate = WebullPnlReconciliationResult(
+        verified=True,
+        outcome="VERIFIED",
+        state=SimpleNamespace(
+            generation=4,
+            trades=("trade",),
+            daily_snapshots=(first, corrected, current),
+        ),
+        daily_snapshot=current,
+        appended_daily_snapshots=(corrected, current),
+    )
+    bot = make_bot()
+
+    bot.write_webull_synced_pnl(
+        date_str="2026-08-27",
+        final_mark=True,
+        reconciler=FakeReconciler(candidate),
+    )
+
+    daily_calls = [
+        value for name, value in bot.trading_sheets.calls
+        if name in {"daily", "daily_batch"}
+    ]
+    assert daily_calls == [(corrected, current)]
 
 
 def test_failed_reconciliation_writes_status_only():

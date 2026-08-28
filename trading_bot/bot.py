@@ -2121,8 +2121,8 @@ class TradingBot:
                 snapshots = candidate.appended_daily_snapshots
             if not snapshots and candidate.daily_snapshot is not None:
                 snapshots = (candidate.daily_snapshot,)
-            for snapshot in snapshots:
-                sheets.write_webull_pnl_daily_snapshot(snapshot)
+            if snapshots:
+                sheets.write_webull_pnl_daily_snapshots(snapshots)
             write_status(candidate)
             return candidate
         except Exception:

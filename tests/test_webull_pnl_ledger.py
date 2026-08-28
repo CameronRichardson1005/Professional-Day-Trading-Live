@@ -229,6 +229,60 @@ def closed_verified_state():
     )
 
 
+def non_fifo_self_consistent_state():
+    first_time = datetime(2026, 8, 27, 14, 0, tzinfo=UTC)
+    second_time = datetime(2026, 8, 27, 14, 30, tzinfo=UTC)
+    sell_time = datetime(2026, 8, 27, 15, 0, tzinfo=UTC)
+    verified_at = datetime(2026, 8, 27, 20, 5, tzinfo=UTC)
+    buy_one = WebullPnlOrderSnapshot(
+        "buy-1:broker-buy-1", "buy-1", "broker-buy-1", "OPEN",
+        "BUY", "FILLED", 5, 10, 5, 10, first_time,
+    )
+    buy_two = WebullPnlOrderSnapshot(
+        "buy-2:broker-buy-2", "buy-2", "broker-buy-2", "OPEN",
+        "BUY", "FILLED", 5, 20, 5, 20, second_time,
+    )
+    sell = WebullPnlOrderSnapshot(
+        "sell-1:broker-sell-1", "sell-1", "broker-sell-1", "OPEN",
+        "SELL", "FILLED", 5, 30, 5, 30, sell_time,
+    )
+    match = WebullPnlRealizedMatch(
+        "tampered-match", buy_two.order_key, sell.order_key, "OPEN",
+        second_time, sell_time, 5, 20, 30, 100, 150, 50, 50,
+    )
+    open_trade = WebullPnlTrade(
+        buy_one.order_key, "OPEN", "OPEN", first_time, None,
+        5, 5, 10, None, 25, 0, 75, None, None, None, "UNMATCHED",
+    )
+    closed_trade = WebullPnlTrade(
+        buy_two.order_key, "OPEN", "CLOSED", second_time, sell_time,
+        5, 0, 20, 30, None, 50, 0, None, None, None, "UNMATCHED",
+    )
+    lot = WebullPnlOpenLot(
+        buy_one.order_key, "OPEN", first_time, 5, 5, 10,
+    )
+    snapshot = WebullDailyPnlSnapshot(
+        "2026-08-27", 1, 1, None, "BROKER_HISTORY_VERIFIED",
+        verified_at, 1, 1, 0, 0, 50, 0, 50, 75, 125,
+    )
+    return WebullPnlLedgerState(
+        1, verified_at, "2026-08-01", "2026-08-28",
+        (buy_one, buy_two, sell), (lot,), (match,),
+        (open_trade, closed_trade), (snapshot,),
+    )
+
+
+def test_commit_rejects_self_consistent_non_fifo_allocation(tmp_path):
+    with pytest.raises(
+        ledger_module.WebullPnlLedgerError,
+        match="^PNL_LEDGER_INVALID$",
+    ):
+        WebullPnlLedgerStore(tmp_path / "pnl.json").commit(
+            non_fifo_self_consistent_state(),
+            expected_generation=None,
+        )
+
+
 _RELATIONAL_CASES = (
     "order_key_composition",
     "lot_reference",

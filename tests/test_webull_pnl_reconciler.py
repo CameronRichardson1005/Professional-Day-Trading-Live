@@ -899,6 +899,47 @@ def test_new_prior_day_sell_versions_its_existing_daily_snapshot():
     assert sell_day[-1].closed_trades == 1
 
 
+def test_new_prior_day_sell_backfills_missed_sell_date_without_market_mark():
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    startup_only = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy,),
+            positions=(position("OPEN", 10, 10.25),),
+            observed_at="2026-08-26T15:00:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-26",
+        final_mark=False,
+    )
+    late_sell = filled_order(
+        "sell-1", "SELL", 10, 11, "2026-08-27T15:00:00Z"
+    )
+
+    corrected = build_webull_pnl_state(
+        previous=startup_only,
+        broker=broker_snapshot(
+            orders=(buy, late_sell),
+            positions=(),
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    backfill = next(
+        snapshot for snapshot in corrected.daily_snapshots
+        if snapshot.date == "2026-08-27"
+    )
+    assert backfill.version == 1
+    assert backfill.audit_reason == "BROKER_HISTORY_CORRECTION"
+    assert backfill.gross_realized_pnl == 10.00
+    assert backfill.gross_unrealized_pnl is None
+    assert backfill.gross_marked_pnl is None
+    assert backfill.closed_trades == 1
+
+
 def test_late_history_does_not_invent_an_unmarked_daily_snapshot():
     """Only dates with a durable prior snapshot can be superseded."""
     known_buy = filled_order(

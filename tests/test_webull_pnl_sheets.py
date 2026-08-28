@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -129,6 +130,65 @@ def test_daily_and_status_projection_emit_audited_rows():
         4,
         "READ-ONLY WEBULL",
     ]]
+
+
+def test_daily_snapshot_batch_rewrites_all_dates_once():
+    client = object.__new__(SheetsClient)
+    worksheet = SimpleNamespace(title="Webull Daily P&L")
+    client.get_or_create_worksheet = lambda **kwargs: worksheet
+    calls = []
+    client._replace_dates_rows = lambda **kwargs: calls.append(kwargs)
+    client.format_worksheet = lambda value: calls.append({"formatted": value})
+    first = replace(
+        sample_snapshot(), date="2026-08-26", version=1, generation=3,
+        supersedes_generation=None,
+    )
+    corrected = replace(first, version=2, generation=4, supersedes_generation=3)
+    second = sample_snapshot()
+
+    client.write_webull_pnl_daily_snapshots((first, corrected, second))
+
+    assert len(calls) == 2
+    rewrite = calls[0]
+    assert rewrite["date_strs"] == {"2026-08-26", "2026-08-27"}
+    assert [row[:3] for row in rewrite["replacement_rows"]] == [
+        ["2026-08-26", 2, 4],
+        ["2026-08-27", 2, 4],
+    ]
+    assert calls[1] == {"formatted": worksheet}
+
+
+def test_status_projection_migrates_legacy_five_column_header():
+    client = object.__new__(SheetsClient)
+    legacy_columns = [
+        "Date", "Checked At ET", "Outcome",
+        "Last Verified Generation", "Source",
+    ]
+    worksheet = SimpleNamespace(
+        title="Webull P&L Status",
+        get_all_values=lambda: [
+            legacy_columns,
+            ["2026-08-26", "2026-08-26 16:05:00", "VERIFIED", 3,
+             "READ-ONLY WEBULL"],
+        ],
+    )
+    client.get_or_create_worksheet = lambda **kwargs: worksheet
+    client._sheets_read_with_quota_retry = lambda operation, **kwargs: operation()
+    rewrites = []
+    client._rewrite_table = lambda **kwargs: rewrites.append(kwargs)
+    client.format_worksheet = lambda value: None
+
+    client.write_webull_pnl_reconciliation_status(
+        date_str="2026-08-27",
+        checked_at=datetime(2026, 8, 27, 20, 6, tzinfo=UTC),
+        outcome="VERIFIED",
+        last_verified_generation=4,
+    )
+
+    assert rewrites[0]["rows"][0] == [
+        "2026-08-26", "2026-08-26 16:05:00", "VERIFIED", "", 3,
+        "READ-ONLY WEBULL",
+    ]
 
 
 def test_projection_rows_are_idempotent_and_secret_free():

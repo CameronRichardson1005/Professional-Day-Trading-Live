@@ -433,6 +433,67 @@ def _snapshot_trade_counts(
     return open_count, partial_count, closed_count, review_count
 
 
+def _validate_fifo_allocation(
+    *,
+    trades: tuple[WebullPnlTrade, ...],
+    matches: tuple[WebullPnlRealizedMatch, ...],
+) -> None:
+    """Replay persisted fill events and require oldest-lot allocation."""
+    remaining = {
+        trade.trade_key: trade.initial_quantity for trade in trades
+    }
+    sell_events: dict[str, list[WebullPnlRealizedMatch]] = {}
+    for match in matches:
+        sell_events.setdefault(match.sell_order_key, []).append(match)
+
+    ordered_trades = sorted(
+        trades, key=lambda trade: (trade.opened_at, trade.trade_key),
+    )
+    ordered_sells = sorted(
+        sell_events.items(),
+        key=lambda item: (
+            min(match.sell_time for match in item[1]), item[0],
+        ),
+    )
+    for sell_key, event_matches in ordered_sells:
+        sell_time = event_matches[0].sell_time
+        symbol = event_matches[0].symbol
+        if any(
+            match.sell_time != sell_time or match.symbol != symbol
+            for match in event_matches
+        ):
+            raise _invalid()
+        quantity_left = round(sum(
+            match.quantity for match in event_matches
+        ), 6)
+        expected: dict[str, float] = {}
+        for trade in ordered_trades:
+            if quantity_left == 0:
+                break
+            if (
+                trade.symbol != symbol
+                or (trade.opened_at, trade.trade_key) > (sell_time, sell_key)
+            ):
+                continue
+            available = remaining[trade.trade_key]
+            if available == 0:
+                continue
+            allocated = round(min(available, quantity_left), 6)
+            expected[trade.trade_key] = allocated
+            remaining[trade.trade_key] = round(available - allocated, 6)
+            quantity_left = round(quantity_left - allocated, 6)
+        if quantity_left != 0:
+            raise _invalid()
+        actual: dict[str, float] = {}
+        for match in event_matches:
+            actual[match.buy_order_key] = round(
+                actual.get(match.buy_order_key, 0.0) + match.quantity,
+                6,
+            )
+        if actual != expected:
+            raise _invalid()
+
+
 def _validate_relations(
     *,
     history_start: str,
@@ -523,6 +584,8 @@ def _validate_relations(
             != order.filled_quantity
         ):
             raise _invalid()
+
+    _validate_fifo_allocation(trades=trades, matches=matches)
 
     for trade in trades:
         trade_matches = matches_by_trade.get(trade.trade_key, [])
