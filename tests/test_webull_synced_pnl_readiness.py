@@ -1,8 +1,10 @@
 import json
 import os
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
 import trading_bot.bot as bot_module
 from trading_bot.bot import TradingBot
 from trading_bot.config import (
@@ -12,7 +14,11 @@ from trading_bot.config import (
 from trading_bot.sheets_client import SheetsClient
 from trading_bot.webull_pnl_broker import WebullPnlBrokerReader
 from trading_bot.webull_pnl_ledger import WebullPnlLedgerStore
-from trading_bot.webull_pnl_reconciler import WebullPnlReconciler
+from trading_bot.webull_pnl_reconciler import (
+    WebullPnlReconciler,
+    WebullPnlReconciliationError,
+    build_webull_pnl_state,
+)
 from trading_bot.webull_preview_store import WebullPreviewStore
 
 
@@ -73,6 +79,7 @@ class Scenario:
         self.orders = ()
         self.positions = []
         self.observed_at = datetime(2026, 8, 26, 20, 5, tzinfo=UTC)
+        self.history_cursors = []
 
     def normal_pages(self, cursor):
         boundary = zero_fill_group("boundary")
@@ -126,6 +133,7 @@ class FakeOrderApi:
     ):
         assert account_id == "account-never-persist"
         assert page_size == 100
+        self.scenario.history_cursors.append(last_client_order_id)
         return FakeResponse(self.scenario.pages(last_client_order_id))
 
 
@@ -209,6 +217,9 @@ def test_complete_cross_day_webull_synced_pnl_readiness(tmp_path, monkeypatch):
     assert day_one.state.trades[0].gross_unrealized_pnl == 2.5
     assert day_one.state.trades[0].fibonacci_target == 10.5
     assert day_one.state.trades[0].closed_at is None
+    assert scenario.history_cursors[-3:] == [
+        None, "cursor-boundary", "cursor-final",
+    ]
 
     verified_day_one = ledger_path.read_bytes()
     for failure in ("cycle", "position", "unmatched"):
@@ -226,6 +237,23 @@ def test_complete_cross_day_webull_synced_pnl_readiness(tmp_path, monkeypatch):
                 order_group("oversell", "SELL", 11, 10.5, "2026-08-27T15:00:00Z"),
             )
             scenario.positions = []
+            scenario.observed_at = datetime(2026, 8, 27, 20, 5, tzinfo=UTC)
+            unmatched_snapshot = reader.get_snapshot(
+                start_date="2026-08-01",
+                end_date="2026-08-28",
+            )
+            with pytest.raises(
+                WebullPnlReconciliationError,
+                match="^UNMATCHED_SELL_INVENTORY$",
+            ):
+                build_webull_pnl_state(
+                    previous=WebullPnlLedgerStore(ledger_path).load(),
+                    broker=unmatched_snapshot,
+                    history_start_date="2026-08-01",
+                    target_date="2026-08-27",
+                    final_mark=True,
+                    previews=WebullPreviewStore(preview_path).load_previews(),
+                )
         failed = reconcile("2026-08-27")
         assert failed.verified is False
         assert failed.outcome == "REVIEW_REQUIRED"
@@ -274,13 +302,13 @@ def test_complete_cross_day_webull_synced_pnl_readiness(tmp_path, monkeypatch):
     ):
         assert forbidden not in ledger_text
 
-    sheet_text = json.dumps(sheets.calls).lower().replace(" ", "").replace("_", "")
+    sheet_text = re.sub(r"[^a-z0-9]", "", json.dumps(sheets.calls).lower())
     for forbidden in (
         "account-never-persist", "accountid", "appsecret",
-        "approvaltoken", "rawresponse", "clientbuy", "brokerbuy",
-        "clientsell-one", "brokersell-one", "clientsell-two", "brokersell-two",
+        "approvaltoken", "rawresponse", "client-buy", "broker-buy",
+        "client-sell-one", "broker-sell-one", "client-sell-two", "broker-sell-two",
     ):
-        assert forbidden not in sheet_text
+        assert re.sub(r"[^a-z0-9]", "", forbidden.lower()) not in sheet_text
 
     assert WEBULL_ORDER_SUBMISSION_ENABLED is False
     assert WEBULL_TRADING_KILL_SWITCH is True
