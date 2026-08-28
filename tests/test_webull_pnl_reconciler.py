@@ -940,6 +940,69 @@ def test_new_prior_day_sell_backfills_missed_sell_date_without_market_mark():
     assert backfill.closed_trades == 1
 
 
+def test_initial_bootstrap_backfills_each_prior_actual_sell_date():
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    sell = filled_order("sell-1", "SELL", 10, 11, "2026-08-27T15:00:00Z")
+
+    state = build_webull_pnl_state(
+        previous=None,
+        broker=broker_snapshot(
+            orders=(buy, sell),
+            positions=(),
+            observed_at="2026-08-28T20:05:00Z",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=True,
+    )
+
+    sell_day = next(
+        snapshot for snapshot in state.daily_snapshots
+        if snapshot.date == "2026-08-27"
+    )
+    assert sell_day.version == 1
+    assert sell_day.gross_realized_pnl == 10.00
+    assert sell_day.gross_unrealized_pnl is None
+
+
+def test_unchanged_replay_repairs_prior_sell_date_missing_from_ledger():
+    buy = filled_order("buy-1", "BUY", 10, 10, "2026-08-26T14:00:00Z")
+    sell = filled_order("sell-1", "SELL", 10, 11, "2026-08-27T15:00:00Z")
+    broker = broker_snapshot(
+        orders=(buy, sell),
+        positions=(),
+        observed_at="2026-08-28T15:00:00Z",
+    )
+    legacy = replace(build_webull_pnl_state(
+        previous=None,
+        broker=broker,
+        history_start_date="2026-08-01",
+        target_date="2026-08-28",
+        final_mark=False,
+    ), daily_snapshots=())
+    assert legacy.daily_snapshots == ()
+
+    repaired = build_webull_pnl_state(
+        previous=legacy,
+        broker=replace(
+            broker,
+            observed_at=datetime(2026, 8, 29, 20, 5, tzinfo=UTC),
+            history_end_date="2026-08-30",
+        ),
+        history_start_date="2026-08-01",
+        target_date="2026-08-29",
+        final_mark=True,
+    )
+
+    sell_day = next(
+        snapshot for snapshot in repaired.daily_snapshots
+        if snapshot.date == "2026-08-27"
+    )
+    assert sell_day.version == 1
+    assert sell_day.gross_realized_pnl == 10.00
+    assert sell_day.gross_unrealized_pnl is None
+
+
 def test_late_history_does_not_invent_an_unmarked_daily_snapshot():
     """Only dates with a durable prior snapshot can be superseded."""
     known_buy = filled_order(

@@ -665,38 +665,32 @@ def _date_economic_signature(
 def _affected_snapshot_dates(
     *,
     previous: WebullPnlLedgerState | None,
-    current_orders: tuple[WebullPnlOrderSnapshot, ...],
-    changed_order_keys: set[str],
     target: date,
     trades: tuple[WebullPnlTrade, ...],
     matches: tuple[WebullPnlRealizedMatch, ...],
 ) -> tuple[date, ...]:
     """Find existing/prior dates whose complete FIFO economics changed."""
-    if previous is None:
-        return ()
     prior_snapshot_dates = {
         date.fromisoformat(snapshot.date)
-        for snapshot in previous.daily_snapshots
+        for snapshot in (() if previous is None else previous.daily_snapshots)
     }
-    affected = {
-        item for item in prior_snapshot_dates
-        if _date_economic_signature(
-            target=item,
-            trades=previous.trades,
-            matches=previous.realized_matches,
-        ) != _date_economic_signature(
-            target=item,
-            trades=trades,
-            matches=matches,
-        )
-    }
-    current_by_key = {order.order_key: order for order in current_orders}
-    for key in changed_order_keys:
-        order = current_by_key.get(key)
-        if order is None or order.side != "SELL":
-            continue
-        sell_date = _ny_datetime(order.filled_at).date()
-        if sell_date < target:
+    affected = set()
+    if previous is not None:
+        affected = {
+            item for item in prior_snapshot_dates
+            if _date_economic_signature(
+                target=item,
+                trades=previous.trades,
+                matches=previous.realized_matches,
+            ) != _date_economic_signature(
+                target=item,
+                trades=trades,
+                matches=matches,
+            )
+        }
+    for match in matches:
+        sell_date = _ny_datetime(match.sell_time).date()
+        if sell_date < target and sell_date not in prior_snapshot_dates:
             affected.add(sell_date)
     return tuple(sorted(affected))
 
@@ -826,8 +820,6 @@ def build_webull_pnl_state(
     previous_target = [snapshot for snapshot in snapshots if snapshot.date == target.isoformat()]
     corrected_dates = _affected_snapshot_dates(
         previous=previous,
-        current_orders=orders,
-        changed_order_keys=changed_order_keys,
         target=target,
         trades=tuple(trades),
         matches=tuple(matches),
@@ -841,7 +833,7 @@ def build_webull_pnl_state(
             matches=tuple(matches),
             marked=(final_now and corrected_date == target),
             previous=previous,
-            corrected=True,
+            corrected=previous is not None,
             current_orders=orders,
             changed_order_keys=frozenset(changed_order_keys),
         ))
