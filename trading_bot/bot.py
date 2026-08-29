@@ -19,6 +19,12 @@ from .webull_preview_store import (
 from .webull_account_snapshot import (
     WebullAccountSnapshotClient,
 )
+from .webull_pnl_broker import WebullPnlBrokerReader
+from .webull_pnl_ledger import WebullPnlLedgerStore
+from .webull_pnl_reconciler import (
+    WebullPnlReconciler,
+    WebullPnlReconciliationResult,
+)
 from .webull_approval import (
     WebullApprovalError,
     WebullApprovalQueue,
@@ -53,6 +59,9 @@ from .config import (
     QUICK_FLIP_MONITOR_INTERVAL_SECONDS,
     QUICK_FLIP_MONITOR_START,
     TICKERS,
+    WEBULL_PNL_HISTORY_START_DATE,
+    WEBULL_PNL_LEDGER_ENABLED,
+    WEBULL_PNL_LEDGER_FILE,
 )
 from .dashboard_exporter import DashboardExporter
 from .models import Stock
@@ -1997,6 +2006,153 @@ class TradingBot:
             "remaining": remaining,
             "summary": summary,
         }
+
+    def _build_webull_pnl_reconciler(self) -> WebullPnlReconciler:
+        """Build only the read-only broker-to-ledger reconciliation graph."""
+        return WebullPnlReconciler(
+            store=WebullPnlLedgerStore(WEBULL_PNL_LEDGER_FILE),
+            broker_reader=WebullPnlBrokerReader(),
+            history_start_date=WEBULL_PNL_HISTORY_START_DATE,
+            preview_store=WebullPreviewStore(),
+        )
+
+    @staticmethod
+    def _webull_pnl_review_result(
+            state=None,
+            diagnostic_code: str = "RECONCILIATION_FAILED",
+    ) -> WebullPnlReconciliationResult:
+        return WebullPnlReconciliationResult(
+            verified=False,
+            outcome="REVIEW_REQUIRED",
+            state=state,
+            daily_snapshot=None,
+            diagnostic_code=diagnostic_code,
+        )
+
+    def write_webull_synced_pnl(
+            self,
+            *,
+            date_str: str,
+            final_mark: bool,
+            reconciler: WebullPnlReconciler | None = None,
+    ) -> WebullPnlReconciliationResult:
+        """Reconcile read-only Webull truth and project only verified results."""
+        checked_at = datetime.now(UTC)
+        try:
+            active = reconciler or self._build_webull_pnl_reconciler()
+            candidate = active.reconcile(
+                target_date=date_str,
+                final_mark=final_mark,
+            )
+        except Exception:
+            candidate = self._webull_pnl_review_result(
+                diagnostic_code="RECONCILIATION_FAILED"
+            )
+
+        if not isinstance(candidate, WebullPnlReconciliationResult):
+            candidate = self._webull_pnl_review_result(
+                diagnostic_code="RECONCILIATION_RESULT_INVALID"
+            )
+        elif candidate.verified and (
+            candidate.state is None or candidate.outcome != "VERIFIED"
+        ):
+            candidate = self._webull_pnl_review_result(
+                candidate.state,
+                diagnostic_code="RECONCILIATION_RESULT_INVALID",
+            )
+        elif not candidate.verified and candidate.outcome == "VERIFIED":
+            candidate = self._webull_pnl_review_result(
+                candidate.state,
+                diagnostic_code="RECONCILIATION_RESULT_INVALID",
+            )
+
+        try:
+            self.initialise_trading_sheets()
+        except Exception:
+            return candidate
+        sheets = self.trading_sheets
+        if sheets is None:
+            return candidate
+
+        def write_status(
+                value: WebullPnlReconciliationResult,
+                *,
+                diagnostic_code: str | None = None,
+        ) -> None:
+            generation = (
+                None if value.state is None else value.state.generation
+            )
+            sheets.write_webull_pnl_reconciliation_status(
+                date_str=date_str,
+                checked_at=checked_at,
+                outcome=value.outcome,
+                last_verified_generation=generation,
+                diagnostic_code=(
+                    value.diagnostic_code
+                    if diagnostic_code is None
+                    else diagnostic_code
+                ),
+            )
+
+        if not candidate.verified:
+            try:
+                write_status(candidate)
+            except Exception:
+                pass
+            return candidate
+
+        try:
+            sheets.write_webull_pnl_positions(
+                date_str=date_str,
+                trades=candidate.state.trades,
+            )
+            state_snapshots = getattr(
+                candidate.state, "daily_snapshots", (),
+            )
+            latest_by_date = {}
+            for snapshot in state_snapshots:
+                existing = latest_by_date.get(snapshot.date)
+                if existing is None or snapshot.version > existing.version:
+                    latest_by_date[snapshot.date] = snapshot
+            snapshots = tuple(
+                latest_by_date[item] for item in sorted(latest_by_date)
+            )
+            if not snapshots:
+                snapshots = candidate.appended_daily_snapshots
+            if not snapshots and candidate.daily_snapshot is not None:
+                snapshots = (candidate.daily_snapshot,)
+            if snapshots:
+                sheets.write_webull_pnl_daily_snapshots(snapshots)
+            write_status(candidate)
+            return candidate
+        except Exception:
+            try:
+                write_status(
+                    candidate,
+                    diagnostic_code="SHEETS_PROJECTION_FAILED",
+                )
+            except Exception:
+                pass
+            return candidate
+
+    def _run_webull_pnl_startup(self, date_str: str) -> None:
+        if not WEBULL_PNL_LEDGER_ENABLED:
+            return
+        try:
+            result = self.write_webull_synced_pnl(
+                date_str=date_str,
+                final_mark=False,
+            )
+        except Exception:
+            result = self._webull_pnl_review_result()
+        if (
+            isinstance(result, WebullPnlReconciliationResult)
+            and not result.verified
+        ):
+            print(
+                "WARNING: read-only Webull P&L startup "
+                "requires review."
+            )
 
     def run(self) -> None:
         print("===================================")
@@ -5998,19 +6154,34 @@ class TradingBot:
             "reconciliation..."
         )
 
-        try:
-            self.write_webull_daily_pnl(
-                date_str=date_str,
-            )
-        except Exception as error:
-            print(
-                "WARNING: End-of-day Webull P&L "
-                "update failed."
-            )
-            print(
-                f"End-of-day P&L error: {error}"
-            )
-            return
+        if WEBULL_PNL_LEDGER_ENABLED:
+            try:
+                result = self.write_webull_synced_pnl(
+                    date_str=date_str,
+                    final_mark=True,
+                )
+            except Exception:
+                result = self._webull_pnl_review_result()
+            if not result.verified:
+                print(
+                    "WARNING: End-of-day read-only Webull P&L "
+                    "requires review."
+                )
+                return
+        else:
+            try:
+                self.write_webull_daily_pnl(
+                    date_str=date_str,
+                )
+            except Exception as error:
+                print(
+                    "WARNING: End-of-day Webull P&L "
+                    "update failed."
+                )
+                print(
+                    f"End-of-day P&L error: {error}"
+                )
+                return
 
         print(
             "End-of-day Google Sheets P&L "
@@ -6060,6 +6231,8 @@ class TradingBot:
         print(" Production Trading Mode")
         print("===================================")
         print(f"Trading date: {date_str}")
+
+        self._run_webull_pnl_startup(date_str)
 
         started_before_open = now < market_open
 

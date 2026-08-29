@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC, datetime
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,27 @@ class WebullPreviewStore:
                 + ", ".join(sorted(missing))
             )
 
+        numeric_fields = (
+            "quantity",
+            "limitPrice",
+            "proposedExposure",
+            "targetPrice",
+            "tradingStopPrice",
+            "takeProfit1",
+            "takeProfit2",
+            "rewardRisk",
+            "retracementPrice",
+            "impulseAtrMultiple",
+            "pullbackVolumeRatio",
+        )
+        if any(
+            field in preview and isinstance(preview[field], bool)
+            for field in numeric_fields
+        ):
+            raise WebullPreviewStoreError(
+                "Preview numeric fields cannot be booleans."
+            )
+
         symbol = str(preview["symbol"]).strip().upper()
         status = str(preview["status"]).strip().upper()
 
@@ -86,6 +108,9 @@ class WebullPreviewStore:
             proposed_exposure = float(
                 preview["proposedExposure"]
             )
+
+            if float(preview["quantity"]) != quantity:
+                raise ValueError("quantity is not an exact integer")
 
             raw_target_price = preview.get(
                 "targetPrice"
@@ -143,6 +168,24 @@ class WebullPreviewStore:
         if limit_price <= 0:
             raise WebullPreviewStoreError(
                 "Preview limit price must be positive."
+            )
+
+        if not isfinite(limit_price) or not isfinite(proposed_exposure):
+            raise WebullPreviewStoreError(
+                "Preview numeric fields must be finite."
+            )
+
+        if any(
+            value is not None and not isfinite(value)
+            for value in (
+                target_price,
+                stop_price,
+                take_profit_1,
+                take_profit_2,
+            )
+        ):
+            raise WebullPreviewStoreError(
+                "Preview lifecycle prices must be finite."
             )
 
         if (
@@ -426,8 +469,24 @@ class WebullPreviewStore:
         self,
         symbol: str,
     ) -> dict[str, Any] | None:
+        if not isinstance(symbol, str):
+            raise WebullPreviewStoreError(
+                "Preview symbol must be a string."
+            )
+        normalized_symbol = symbol.strip().upper()
+
+        for preview in self.load_previews():
+            if preview["symbol"] == normalized_symbol:
+                return dict(preview)
+
+        return None
+
+    def load_previews(
+        self,
+    ) -> tuple[dict[str, Any], ...]:
+        """Return every validated preview as deterministic independent copies."""
         if not self.path.exists():
-            return None
+            return ()
 
         try:
             payload = json.loads(
@@ -443,7 +502,7 @@ class WebullPreviewStore:
                 "Preview store could not be read."
             ) from error
 
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or set(payload) != {"version", "previews"}:
             raise WebullPreviewStoreError(
                 "Preview store root must be an object."
             )
@@ -460,14 +519,17 @@ class WebullPreviewStore:
                 "Preview store previews must be a list."
             )
 
-        normalized_symbol = symbol.strip().upper()
-
-        for raw_preview in previews:
-            preview = self._validate_preview(
-                raw_preview
-            )
-
-            if preview["symbol"] == normalized_symbol:
-                return preview
-
-        return None
+        validated = tuple(
+            self._validate_preview(raw_preview)
+            for raw_preview in previews
+        )
+        ordered = sorted(
+            validated,
+            key=lambda item: (
+                item["symbol"],
+                item["createdAt"],
+                item["quantity"],
+                item["limitPrice"],
+            ),
+        )
+        return tuple(dict(item) for item in ordered)

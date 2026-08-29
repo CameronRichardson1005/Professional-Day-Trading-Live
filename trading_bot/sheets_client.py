@@ -1,4 +1,7 @@
 import time
+from datetime import datetime
+from hashlib import sha256
+from zoneinfo import ZoneInfo
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -10,6 +13,8 @@ from .config import (
     SPREADSHEET_ID,
     WEBULL_DATA_SOURCE,
 )
+from .webull_pnl_ledger import WebullDailyPnlSnapshot, WebullPnlTrade
+from .webull_pnl_reconciler import WEBULL_PNL_DIAGNOSTIC_CODES
 
 WHITE = {
     "red": 1,
@@ -430,6 +435,7 @@ class SheetsClient:
         replacement_rows: list[list],
         last_column: str,
         sheet_name: str,
+        legacy_columns: list[str] | None = None,
     ) -> None:
         existing_values = (
             self._sheets_read_with_quota_retry(
@@ -440,6 +446,21 @@ class SheetsClient:
                 ),
             )
         )
+
+        if (
+            legacy_columns is not None
+            and existing_values
+            and existing_values[0] == legacy_columns
+        ):
+            migrated_rows = []
+            for row in existing_values[1:]:
+                normalised = self._normalise_row(
+                    row, len(legacy_columns),
+                )
+                migrated_rows.append([
+                    *normalised[:3], "", *normalised[3:],
+                ])
+            existing_values = [columns, *migrated_rows]
 
         self._validate_header(
             existing_values=existing_values,
@@ -469,6 +490,37 @@ class SheetsClient:
             existing_row_count=len(
                 existing_values
             ),
+        )
+
+    def _replace_dates_rows(
+        self,
+        worksheet,
+        columns: list[str],
+        date_strs: set[str],
+        replacement_rows: list[list],
+        last_column: str,
+        sheet_name: str,
+    ) -> None:
+        existing_values = self._sheets_read_with_quota_retry(
+            worksheet.get_all_values,
+            label=f"Google Sheets reconciliation read: {sheet_name}",
+        )
+        self._validate_header(
+            existing_values=existing_values,
+            expected_columns=columns,
+            sheet_name=sheet_name,
+        )
+        preserved_rows = []
+        for row in existing_values[1:]:
+            normalised = self._normalise_row(row, len(columns))
+            if normalised[0] not in date_strs:
+                preserved_rows.append(normalised)
+        self._rewrite_table(
+            worksheet=worksheet,
+            columns=columns,
+            rows=[*preserved_rows, *replacement_rows],
+            last_column=last_column,
+            existing_row_count=len(existing_values),
         )
     def test_connection(self) -> list[str]:
         worksheets = self._sheets_read_with_quota_retry(
@@ -515,6 +567,7 @@ class SheetsClient:
             "GREEN",
             "PASSED",
             "SUCCESS",
+            "VERIFIED",
         }
 
         red_values = {
@@ -533,6 +586,8 @@ class SheetsClient:
             "PARTIAL",
             "WARNING",
             "PREVIEW UNFUNDED",
+            "REVIEW_REQUIRED",
+            "REVIEW REQUIRED",
         }
 
         if normalised in green_values:
@@ -1235,6 +1290,30 @@ class SheetsClient:
                 },
                 "hidden_columns": [],
             },
+            "Webull Position P&L": {
+                "widths": {
+                    0: 105, 1: 180, 2: 85, 3: 125, 4: 155, 5: 155,
+                    6: 110, 7: 125, 8: 105, 9: 115, 10: 110,
+                    11: 135, 12: 145, 13: 135, 14: 210, 15: 120,
+                    16: 105, 17: 125, 18: 150,
+                },
+                "hidden_columns": [],
+            },
+            "Webull Daily P&L": {
+                "widths": {
+                    0: 105, 1: 75, 2: 90, 3: 150, 4: 105, 5: 100,
+                    6: 110, 7: 110, 8: 110, 9: 105, 10: 135,
+                    11: 145, 12: 135, 13: 155, 14: 210, 15: 105,
+                    16: 150,
+                },
+                "hidden_columns": [],
+            },
+            "Webull P&L Status": {
+                "widths": {
+                    0: 105, 1: 155, 2: 160, 3: 210, 4: 170, 5: 150,
+                },
+                "hidden_columns": [],
+            },
         }
 
         return layouts.get(sheet_title)
@@ -1510,6 +1589,10 @@ class SheetsClient:
             "Running High",
             "Running Low",
             "VWAP",
+            "Last Sell Price",
+            "Market Price",
+            "Fibonacci Target",
+            "Stop Price",
         }
 
         currency_two_decimals = {
@@ -1524,6 +1607,9 @@ class SheetsClient:
             "Gross Profit",
             "Gross Loss",
             "Realized P&L",
+            "Gross Realized P&L",
+            "Gross Unrealized P&L",
+            "Gross Marked P&L",
         }
 
         number_two_decimals = {
@@ -1547,6 +1633,14 @@ class SheetsClient:
             "Invest Signals",
             "Order Previews",
             "Orders Submitted",
+            "Version",
+            "Generation",
+            "Supersedes Generation",
+            "Closed Trades",
+            "Open Trades",
+            "Partial Trades",
+            "Review Trades",
+            "Last Verified Generation",
         }
 
         percentage_columns = {
@@ -1567,11 +1661,23 @@ class SheetsClient:
             "Timestamp ET",
             "Completed At",
             "Last Updated",
+            "Opened At ET",
+            "Closed At ET",
+            "Verified At ET",
+            "Checked At ET",
         }
 
         left_aligned_columns = {
             "Decision",
             "Proximity to High/Low",
+            "Trade Key",
+            "Symbol",
+            "Status",
+            "Strategy",
+            "Preview Match",
+            "Audit Reason",
+            "Outcome",
+            "Source",
         }
 
         self._append_column_formatting_requests(
@@ -3746,6 +3852,237 @@ class SheetsClient:
             "Webull daily P&L summary reconciled in "
             f"the {sheet_name} sheet."
         )
+
+    @staticmethod
+    def _format_webull_pnl_timestamp(value: datetime | None) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, datetime) or value.tzinfo is None:
+            raise ValueError("Webull P&L timestamp must be timezone-aware.")
+        if value.utcoffset() is None:
+            raise ValueError("Webull P&L timestamp must be timezone-aware.")
+        return value.astimezone(
+            ZoneInfo("America/New_York")
+        ).strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
+    def _webull_pnl_number(value) -> float | str:
+        return "" if value is None else float(value)
+
+    def _webull_daily_snapshot_row(
+            self,
+            snapshot: WebullDailyPnlSnapshot,
+    ) -> list:
+        if not isinstance(snapshot, WebullDailyPnlSnapshot):
+            raise ValueError("Webull daily P&L snapshot is invalid.")
+        return [
+            snapshot.date,
+            snapshot.version,
+            snapshot.generation,
+            "" if snapshot.supersedes_generation is None else snapshot.supersedes_generation,
+            snapshot.closed_trades,
+            snapshot.open_trades,
+            snapshot.partial_trades,
+            snapshot.review_trades,
+            float(snapshot.gross_profit),
+            float(snapshot.gross_loss),
+            float(snapshot.gross_realized_pnl),
+            self._webull_pnl_number(snapshot.gross_unrealized_pnl),
+            self._webull_pnl_number(snapshot.gross_marked_pnl),
+            self._format_webull_pnl_timestamp(snapshot.verified_at),
+            snapshot.audit_reason,
+            "VERIFIED",
+            "READ-ONLY WEBULL",
+        ]
+
+    @staticmethod
+    def _webull_pnl_sheet_trade_key(value: str) -> str:
+        """Keep broker/client order identities out of display projections."""
+        text = str(value).strip()
+        if not text:
+            raise ValueError("Webull P&L trade key cannot be empty.")
+        if ":" not in text:
+            return text
+        digest = sha256(text.encode("utf-8")).hexdigest()[:20]
+        return f"trade-{digest}"
+
+    def write_webull_pnl_positions(
+            self,
+            *,
+            date_str: str,
+            trades: tuple[WebullPnlTrade, ...],
+    ) -> None:
+        """Replace one date's verified, read-only Webull position rows."""
+        columns = [
+            "Date", "Trade Key", "Symbol", "Status", "Opened At ET",
+            "Closed At ET", "Initial Quantity", "Remaining Quantity",
+            "Buy Price", "Last Sell Price", "Market Price",
+            "Gross Realized P&L", "Gross Unrealized P&L",
+            "Gross Marked P&L", "Strategy", "Fibonacci Target",
+            "Stop Price", "Preview Match", "Source",
+        ]
+        worksheet = self.get_or_create_worksheet(
+            title="Webull Position P&L", rows=1000, cols=len(columns)
+        )
+        rows = []
+        for trade in sorted(
+            trades,
+            key=lambda item: (item.symbol, item.opened_at, item.trade_key),
+        ):
+            if not isinstance(trade, WebullPnlTrade):
+                raise ValueError("Webull P&L trade projection is invalid.")
+            realized = float(trade.gross_realized_pnl)
+            unrealized = self._webull_pnl_number(trade.gross_unrealized_pnl)
+            marked = (
+                "" if unrealized == "" else round(realized + unrealized, 2)
+            )
+            rows.append([
+                date_str,
+                self._webull_pnl_sheet_trade_key(trade.trade_key),
+                trade.symbol,
+                trade.status,
+                self._format_webull_pnl_timestamp(trade.opened_at),
+                self._format_webull_pnl_timestamp(trade.closed_at),
+                float(trade.initial_quantity),
+                float(trade.remaining_quantity),
+                float(trade.buy_price),
+                self._webull_pnl_number(trade.last_sell_price),
+                self._webull_pnl_number(trade.market_price),
+                realized,
+                unrealized,
+                marked,
+                "" if trade.strategy_name is None else trade.strategy_name,
+                self._webull_pnl_number(trade.fibonacci_target),
+                self._webull_pnl_number(trade.stop_price),
+                trade.preview_match_status,
+                "READ-ONLY WEBULL",
+            ])
+        self._replace_date_rows(
+            worksheet=worksheet,
+            columns=columns,
+            date_str=date_str,
+            replacement_rows=rows,
+            last_column="S",
+            sheet_name="Webull Position P&L",
+        )
+        self.format_worksheet(worksheet)
+
+    def write_webull_pnl_daily_snapshot(
+            self,
+            snapshot: WebullDailyPnlSnapshot,
+    ) -> None:
+        """Replace one date/version projection from a verified daily snapshot."""
+        columns = [
+            "Date", "Version", "Generation", "Supersedes Generation",
+            "Closed Trades", "Open Trades", "Partial Trades",
+            "Review Trades", "Gross Profit", "Gross Loss",
+            "Gross Realized P&L", "Gross Unrealized P&L",
+            "Gross Marked P&L", "Verified At ET", "Audit Reason",
+            "Verification", "Source",
+        ]
+        worksheet = self.get_or_create_worksheet(
+            title="Webull Daily P&L", rows=1000, cols=len(columns)
+        )
+        row = self._webull_daily_snapshot_row(snapshot)
+        self._replace_date_rows(
+            worksheet=worksheet,
+            columns=columns,
+            date_str=snapshot.date,
+            replacement_rows=[row],
+            last_column="Q",
+            sheet_name="Webull Daily P&L",
+        )
+        self.format_worksheet(worksheet)
+
+    def write_webull_pnl_daily_snapshots(
+            self,
+            snapshots: tuple[WebullDailyPnlSnapshot, ...],
+    ) -> None:
+        """Replace the latest verified row for multiple dates in one batch."""
+        if not isinstance(snapshots, tuple):
+            raise ValueError("Webull daily P&L snapshots are invalid.")
+        latest_by_date = {}
+        for snapshot in snapshots:
+            self._webull_daily_snapshot_row(snapshot)
+            existing = latest_by_date.get(snapshot.date)
+            if existing is None or snapshot.version > existing.version:
+                latest_by_date[snapshot.date] = snapshot
+        if not latest_by_date:
+            return
+        columns = [
+            "Date", "Version", "Generation", "Supersedes Generation",
+            "Closed Trades", "Open Trades", "Partial Trades",
+            "Review Trades", "Gross Profit", "Gross Loss",
+            "Gross Realized P&L", "Gross Unrealized P&L",
+            "Gross Marked P&L", "Verified At ET", "Audit Reason",
+            "Verification", "Source",
+        ]
+        worksheet = self.get_or_create_worksheet(
+            title="Webull Daily P&L", rows=1000, cols=len(columns)
+        )
+        ordered = tuple(
+            latest_by_date[item] for item in sorted(latest_by_date)
+        )
+        self._replace_dates_rows(
+            worksheet=worksheet,
+            columns=columns,
+            date_strs=set(latest_by_date),
+            replacement_rows=[
+                self._webull_daily_snapshot_row(snapshot)
+                for snapshot in ordered
+            ],
+            last_column="Q",
+            sheet_name="Webull Daily P&L",
+        )
+        self.format_worksheet(worksheet)
+
+    def write_webull_pnl_reconciliation_status(
+            self,
+            *,
+            date_str: str,
+            checked_at: datetime,
+            outcome: str,
+            last_verified_generation: int | None,
+            diagnostic_code: str | None = None,
+    ) -> None:
+        """Replace only the latest read-only reconciliation status for a date."""
+        if diagnostic_code is None:
+            safe_diagnostic = ""
+        elif (
+            not isinstance(diagnostic_code, str)
+            or diagnostic_code not in WEBULL_PNL_DIAGNOSTIC_CODES
+        ):
+            raise ValueError("Webull P&L diagnostic code is invalid.")
+        else:
+            safe_diagnostic = diagnostic_code
+        columns = [
+            "Date", "Checked At ET", "Outcome", "Diagnostic Code",
+            "Last Verified Generation", "Source",
+        ]
+        worksheet = self.get_or_create_worksheet(
+            title="Webull P&L Status", rows=1000, cols=len(columns)
+        )
+        row = [
+            date_str,
+            self._format_webull_pnl_timestamp(checked_at),
+            str(outcome).strip().upper(),
+            safe_diagnostic,
+            "" if last_verified_generation is None else last_verified_generation,
+            "READ-ONLY WEBULL",
+        ]
+        self._replace_date_rows(
+            worksheet=worksheet,
+            columns=columns,
+            date_str=date_str,
+            replacement_rows=[row],
+            last_column="F",
+            sheet_name="Webull P&L Status",
+            legacy_columns=[
+                "Date", "Checked At ET", "Outcome",
+                "Last Verified Generation", "Source",
+            ],
+        )
+        self.format_worksheet(worksheet)
 
     def write_trade_previews_today(
             self,

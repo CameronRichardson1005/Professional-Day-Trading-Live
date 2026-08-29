@@ -11,6 +11,46 @@ import trading_bot.config as config
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def import_config_with(**overrides):
+    environment = os.environ.copy()
+    environment.update(overrides)
+    return subprocess.run(
+        [sys.executable, "-c", "import trading_bot.config"],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_pnl_ledger_defaults_disabled():
+    assert config.WEBULL_PNL_LEDGER_ENABLED is False
+
+
+@pytest.mark.parametrize("value", ["", "not-a-date", "2026-02-30"])
+def test_enabled_pnl_requires_valid_history_start(value):
+    result = import_config_with(
+        WEBULL_PNL_LEDGER_ENABLED="true",
+        WEBULL_PNL_HISTORY_START_DATE=value,
+    )
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "trading_bot/file.json",
+        "tests/file.json",
+        "runtime/../file.json",
+        "runtime",
+    ],
+)
+def test_pnl_ledger_path_must_remain_under_runtime(path):
+    result = import_config_with(WEBULL_PNL_LEDGER_FILE=path)
+    assert result.returncode != 0
+
+
 def test_alpaca_runtime_configuration_is_removed():
     for name in (
         "API_KEY",

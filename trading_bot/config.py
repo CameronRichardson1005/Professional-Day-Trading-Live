@@ -1,5 +1,6 @@
 import os
 import re
+from datetime import date
 from math import isfinite
 from pathlib import Path
 
@@ -13,6 +14,45 @@ load_dotenv(dotenv_path=ENV_FILE, override=False)
 
 
 WEBULL_DATA_SOURCE = "webull"
+
+
+# Read-only broker-synced P&L remains opt-in until its operator
+# explicitly enables the projection with a complete history start.
+WEBULL_PNL_LEDGER_ENABLED = (
+    os.getenv("WEBULL_PNL_LEDGER_ENABLED", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+WEBULL_PNL_HISTORY_START_DATE = os.getenv(
+    "WEBULL_PNL_HISTORY_START_DATE", ""
+).strip()
+
+if WEBULL_PNL_LEDGER_ENABLED:
+    try:
+        date.fromisoformat(WEBULL_PNL_HISTORY_START_DATE)
+    except ValueError as error:
+        raise RuntimeError(
+            "WEBULL_PNL_HISTORY_START_DATE must be a valid ISO date "
+            "when the read-only P&L ledger is enabled."
+        ) from error
+
+_WEBULL_PNL_RUNTIME_ROOT = (PROJECT_ROOT / "runtime").resolve()
+_WEBULL_PNL_LEDGER_RAW = Path(os.getenv(
+    "WEBULL_PNL_LEDGER_FILE",
+    str(_WEBULL_PNL_RUNTIME_ROOT / "webull_pnl_ledger.json"),
+))
+WEBULL_PNL_LEDGER_FILE = (
+    _WEBULL_PNL_LEDGER_RAW
+    if _WEBULL_PNL_LEDGER_RAW.is_absolute()
+    else PROJECT_ROOT / _WEBULL_PNL_LEDGER_RAW
+).resolve()
+
+if (
+    WEBULL_PNL_LEDGER_FILE == _WEBULL_PNL_RUNTIME_ROOT
+    or not WEBULL_PNL_LEDGER_FILE.is_relative_to(_WEBULL_PNL_RUNTIME_ROOT)
+):
+    raise RuntimeError(
+        "WEBULL_PNL_LEDGER_FILE must remain under the project runtime directory."
+    )
 
 
 # Standalone live Manipulation strategy.
