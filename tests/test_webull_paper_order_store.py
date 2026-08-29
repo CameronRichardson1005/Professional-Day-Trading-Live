@@ -1,12 +1,16 @@
 import json
 import stat
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import trading_bot.webull_paper_order_store as paper_store_module
+
 from trading_bot.webull_paper_order_store import (
     WebullPaperOrderRecord,
     WebullPaperOrderStore,
+    WebullPaperOrderStoreConflictError,
     WebullPaperOrderStoreError,
 )
 
@@ -70,6 +74,32 @@ def test_store_uses_private_permissions(tmp_path):
     assert permissions == 0o600
 
 
+def test_save_has_no_fallible_chmod_after_atomic_replace(
+    tmp_path,
+    monkeypatch,
+):
+    path = tmp_path / "paper-orders.json"
+    real_chmod = paper_store_module.os.chmod
+
+    def fail_if_committed_path(target, mode):
+        if target == path:
+            raise OSError("post-replacement chmod failed")
+        real_chmod(target, mode)
+
+    monkeypatch.setattr(
+        paper_store_module.os,
+        "chmod",
+        fail_if_committed_path,
+    )
+
+    WebullPaperOrderStore(path).add(record())
+
+    stored = WebullPaperOrderStore(
+        path
+    ).load()["paper-1"]
+    assert stored.paper_order_id == "paper-1"
+
+
 def test_duplicate_idempotency_key_is_rejected(
     tmp_path,
 ):
@@ -109,6 +139,45 @@ def test_duplicate_paper_order_id_is_rejected(
                 idempotency_key="idem-2",
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("expected_status", "expected_watermark"),
+    [
+        ("OPEN", None),
+        (
+            "ENTRY PENDING",
+            datetime(2026, 8, 6, 20, 0, tzinfo=UTC),
+        ),
+    ],
+)
+def test_conditional_update_rejects_stale_store_snapshot(
+    tmp_path,
+    expected_status,
+    expected_watermark,
+):
+    path = tmp_path / "paper-orders.json"
+    store = WebullPaperOrderStore(path)
+    store.add(record())
+    current = store.load()["paper-1"]
+    observed = replace(
+        current,
+        last_observed_bar_end=current.submitted_at,
+    )
+
+    with pytest.raises(
+        WebullPaperOrderStoreConflictError,
+        match="PAPER_ORDER_CONFLICT",
+    ):
+        store.update_if_current(
+            observed,
+            expected_lifecycle_status=expected_status,
+            expected_last_observed_bar_end=(
+                expected_watermark
+            ),
+        )
+
+    assert store.load()["paper-1"] == current
 
 
 def test_exposure_mismatch_is_rejected(tmp_path):

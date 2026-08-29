@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from trading_bot.webull_paper_order_store import (
     WebullPaperOrderRecord,
     WebullPaperOrderStore,
+    WebullPaperOrderStoreConflictError,
     WebullPaperOrderStoreError,
 )
 
@@ -144,7 +145,7 @@ class WebullPaperLifecycleTracker:
         record: WebullPaperOrderRecord,
         bar: CompletedBar,
     ) -> None:
-        if bar.ended_at < record.submitted_at:
+        if bar.started_at < record.submitted_at:
             transitions.append(
                 self._unchanged_transition(
                     record,
@@ -161,11 +162,42 @@ class WebullPaperLifecycleTracker:
                     "LIFECYCLE_PRICES_MISSING",
                 )
             )
-        elif bar.low_price > record.limit_price:
+        elif (
+            record.last_observed_bar_end is not None
+            and (
+                bar.ended_at <= record.last_observed_bar_end
+                or bar.started_at < record.last_observed_bar_end
+            )
+        ):
             transitions.append(
                 self._unchanged_transition(
                     record,
-                    "LIMIT_NOT_REACHED",
+                    "STALE_BAR",
+                )
+            )
+        elif bar.low_price > record.limit_price:
+            observed = replace(
+                record,
+                last_observed_bar_end=bar.ended_at,
+            )
+            persisted, committed = self._persist(
+                observed,
+                expected=record,
+            )
+            records[persisted.paper_order_id] = persisted
+            if not committed:
+                transitions.append(
+                    self._concurrent_transition(record, persisted)
+                )
+                return
+            transitions.append(
+                PaperLifecycleTransition(
+                    paper_order_id=persisted.paper_order_id,
+                    symbol=persisted.symbol,
+                    previous_status=record.lifecycle_status,
+                    resulting_status=persisted.lifecycle_status,
+                    outcome="LIMIT_NOT_REACHED",
+                    changed=True,
                 )
             )
         else:
@@ -184,13 +216,22 @@ class WebullPaperLifecycleTracker:
                 ),
                 last_observed_bar_end=bar.ended_at,
             )
-            records[opened.paper_order_id] = self._persist(opened)
+            persisted, committed = self._persist(
+                opened,
+                expected=record,
+            )
+            records[persisted.paper_order_id] = persisted
+            if not committed:
+                transitions.append(
+                    self._concurrent_transition(record, persisted)
+                )
+                return
             transitions.append(
                 PaperLifecycleTransition(
-                    paper_order_id=opened.paper_order_id,
-                    symbol=opened.symbol,
+                    paper_order_id=persisted.paper_order_id,
+                    symbol=persisted.symbol,
                     previous_status=record.lifecycle_status,
-                    resulting_status=opened.lifecycle_status,
+                    resulting_status=persisted.lifecycle_status,
                     outcome="ENTRY_FILLED",
                     changed=True,
                 )
@@ -268,13 +309,22 @@ class WebullPaperLifecycleTracker:
                 exit_reason="TIME EXIT",
             )
         else:
-            records[observed.paper_order_id] = self._persist(observed)
+            persisted, committed = self._persist(
+                observed,
+                expected=record,
+            )
+            records[persisted.paper_order_id] = persisted
+            if not committed:
+                transitions.append(
+                    self._concurrent_transition(record, persisted)
+                )
+                return
             transitions.append(
                 PaperLifecycleTransition(
-                    paper_order_id=observed.paper_order_id,
-                    symbol=observed.symbol,
+                    paper_order_id=persisted.paper_order_id,
+                    symbol=persisted.symbol,
                     previous_status=record.lifecycle_status,
-                    resulting_status=observed.lifecycle_status,
+                    resulting_status=persisted.lifecycle_status,
                     outcome=(
                         "OPEN_METRICS_UPDATED"
                         if extrema_changed
@@ -285,14 +335,23 @@ class WebullPaperLifecycleTracker:
             )
             return
 
-        records[closed.paper_order_id] = self._persist(closed)
+        persisted, committed = self._persist(
+            closed,
+            expected=record,
+        )
+        records[persisted.paper_order_id] = persisted
+        if not committed:
+            transitions.append(
+                self._concurrent_transition(record, persisted)
+            )
+            return
         transitions.append(
             PaperLifecycleTransition(
-                paper_order_id=closed.paper_order_id,
-                symbol=closed.symbol,
+                paper_order_id=persisted.paper_order_id,
+                symbol=persisted.symbol,
                 previous_status=record.lifecycle_status,
-                resulting_status=closed.lifecycle_status,
-                outcome=closed.exit_reason,
+                resulting_status=persisted.lifecycle_status,
+                outcome=persisted.exit_reason,
                 changed=True,
             )
         )
@@ -300,13 +359,52 @@ class WebullPaperLifecycleTracker:
     def _persist(
         self,
         record: WebullPaperOrderRecord,
-    ) -> WebullPaperOrderRecord:
+        *,
+        expected: WebullPaperOrderRecord,
+    ) -> tuple[WebullPaperOrderRecord, bool]:
         try:
-            return self.store.update(record)
+            persisted = self.store.update_if_current(
+                record,
+                expected_lifecycle_status=(
+                    expected.lifecycle_status
+                ),
+                expected_last_observed_bar_end=(
+                    expected.last_observed_bar_end
+                ),
+            )
+            return persisted, True
+        except WebullPaperOrderStoreConflictError:
+            try:
+                current = self.store.load().get(
+                    record.paper_order_id
+                )
+            except WebullPaperOrderStoreError:
+                raise PaperLifecycleError(
+                    "LIFECYCLE_PERSISTENCE_FAILED"
+                ) from None
+            if current is None:
+                raise PaperLifecycleError(
+                    "LIFECYCLE_PERSISTENCE_FAILED"
+                )
+            return current, False
         except WebullPaperOrderStoreError:
             raise PaperLifecycleError(
                 "LIFECYCLE_PERSISTENCE_FAILED"
             ) from None
+
+    @staticmethod
+    def _concurrent_transition(
+        expected: WebullPaperOrderRecord,
+        current: WebullPaperOrderRecord,
+    ) -> PaperLifecycleTransition:
+        return PaperLifecycleTransition(
+            paper_order_id=current.paper_order_id,
+            symbol=current.symbol,
+            previous_status=expected.lifecycle_status,
+            resulting_status=current.lifecycle_status,
+            outcome="CONCURRENT_UPDATE",
+            changed=False,
+        )
 
     @staticmethod
     def _unchanged_transition(

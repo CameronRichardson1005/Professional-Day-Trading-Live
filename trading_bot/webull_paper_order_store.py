@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from fcntl import LOCK_EX, LOCK_UN, flock
+from math import isfinite
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 class WebullPaperOrderStoreError(RuntimeError):
+    pass
+
+
+class WebullPaperOrderStoreConflictError(WebullPaperOrderStoreError):
     pass
 
 
@@ -72,6 +79,9 @@ class WebullPaperOrderStore:
     Lifecycle fields describe LOCAL PAPER simulation only.
     """
 
+    CURRENT_SCHEMA_VERSION = 2
+    READABLE_SCHEMA_VERSIONS = frozenset({1, 2})
+
     def __init__(
         self,
         path: Path | str = (
@@ -79,9 +89,38 @@ class WebullPaperOrderStore:
         ),
     ) -> None:
         self.path = Path(path)
+        self.lock_path = self.path.with_suffix(
+            self.path.suffix + ".lock"
+        )
         self.temp_path = self.path.with_suffix(
             self.path.suffix + ".tmp"
         )
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        try:
+            self.path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+            descriptor = os.open(
+                self.lock_path,
+                os.O_RDWR | os.O_CREAT,
+                0o600,
+            )
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "a+b") as lock_file:
+                flock(lock_file.fileno(), LOCK_EX)
+                try:
+                    yield
+                finally:
+                    flock(lock_file.fileno(), LOCK_UN)
+        except WebullPaperOrderStoreError:
+            raise
+        except OSError as error:
+            raise WebullPaperOrderStoreError(
+                "Paper-order store lock failed."
+            ) from error
 
     @staticmethod
     def _format_datetime(value: datetime) -> str:
@@ -139,6 +178,12 @@ class WebullPaperOrderStore:
         )
 
     @staticmethod
+    def _reject_json_constant(value: str) -> None:
+        raise ValueError(
+            f"Non-standard JSON number: {value}"
+        )
+
+    @staticmethod
     def _validate_record(
         record: WebullPaperOrderRecord,
     ) -> WebullPaperOrderRecord:
@@ -155,6 +200,26 @@ class WebullPaperOrderStore:
             record.lifecycle_status.strip().upper()
         )
         exit_reason = record.exit_reason.strip().upper()
+
+        for field_name, raw_value in {
+            "target_price": record.target_price,
+            "stop_price": record.stop_price,
+            "fill_price": record.fill_price,
+            "highest_price": record.highest_price,
+            "lowest_price": record.lowest_price,
+            "mfe_pct": record.mfe_pct,
+            "mae_pct": record.mae_pct,
+            "exit_price": record.exit_price,
+            "realized_pnl": record.realized_pnl,
+            "return_pct": record.return_pct,
+        }.items():
+            if (
+                raw_value is not None
+                and not isfinite(float(raw_value))
+            ):
+                raise WebullPaperOrderStoreError(
+                    f"{field_name} must be finite."
+                )
 
         strategy_name = (
             None
@@ -412,11 +477,17 @@ class WebullPaperOrderStore:
             )
 
             if filled_at is None:
-                raise WebullPaperOrderStoreError(
-                    "last_observed_bar_end requires filled_at."
-                )
-
-            if last_observed_bar_end < filled_at:
+                if lifecycle_status != "ENTRY PENDING":
+                    raise WebullPaperOrderStoreError(
+                        "last_observed_bar_end requires a pending "
+                        "or filled order."
+                    )
+                if last_observed_bar_end < submitted_at:
+                    raise WebullPaperOrderStoreError(
+                        "last_observed_bar_end cannot precede "
+                        "submitted_at."
+                    )
+            elif last_observed_bar_end < filled_at:
                 raise WebullPaperOrderStoreError(
                     "last_observed_bar_end cannot precede filled_at."
                 )
@@ -994,11 +1065,13 @@ class WebullPaperOrderStore:
             payload = json.loads(
                 self.path.read_text(
                     encoding="utf-8"
-                )
+                ),
+                parse_constant=self._reject_json_constant,
             )
         except (
             OSError,
             json.JSONDecodeError,
+            ValueError,
         ) as error:
             raise WebullPaperOrderStoreError(
                 "Paper-order store could not be read."
@@ -1009,7 +1082,10 @@ class WebullPaperOrderStore:
                 "Paper-order store root must be an object."
             )
 
-        if payload.get("version") != 1:
+        if (
+            payload.get("version")
+            not in self.READABLE_SCHEMA_VERSIONS
+        ):
             raise WebullPaperOrderStoreError(
                 "Unsupported paper-order store version."
             )
@@ -1082,7 +1158,7 @@ class WebullPaperOrderStore:
             )
 
         payload = {
-            "version": 1,
+            "version": self.CURRENT_SCHEMA_VERSION,
             "records": [
                 self._serialize_record(record)
                 for record in sorted(
@@ -1096,6 +1172,7 @@ class WebullPaperOrderStore:
             payload,
             indent=2,
             sort_keys=True,
+            allow_nan=False,
         ) + "\n"
 
         self.path.parent.mkdir(
@@ -1113,7 +1190,6 @@ class WebullPaperOrderStore:
                 self.temp_path,
                 self.path,
             )
-            os.chmod(self.path, 0o600)
         except OSError as error:
             try:
                 self.temp_path.unlink(
@@ -1158,29 +1234,68 @@ class WebullPaperOrderStore:
         record: WebullPaperOrderRecord,
     ) -> WebullPaperOrderRecord:
         validated = self._validate_record(record)
-        records = self.load()
-
-        existing = records.get(
-            validated.paper_order_id
-        )
-
-        if existing is None:
-            raise WebullPaperOrderStoreError(
-                "PAPER_ORDER_NOT_FOUND"
+        with self._locked():
+            records = self.load()
+            existing = records.get(
+                validated.paper_order_id
             )
 
-        if (
-            existing.idempotency_key
-            != validated.idempotency_key
-        ):
-            raise WebullPaperOrderStoreError(
-                "PAPER_ORDER_IDEMPOTENCY_CHANGED"
-            )
+            if existing is None:
+                raise WebullPaperOrderStoreError(
+                    "PAPER_ORDER_NOT_FOUND"
+                )
 
-        records[
-            validated.paper_order_id
-        ] = validated
+            if (
+                existing.idempotency_key
+                != validated.idempotency_key
+            ):
+                raise WebullPaperOrderStoreError(
+                    "PAPER_ORDER_IDEMPOTENCY_CHANGED"
+                )
 
-        self.save(records)
+            records[
+                validated.paper_order_id
+            ] = validated
+
+            self.save(records)
+
+        return validated
+
+    def update_if_current(
+        self,
+        record: WebullPaperOrderRecord,
+        *,
+        expected_lifecycle_status: str,
+        expected_last_observed_bar_end: datetime | None,
+    ) -> WebullPaperOrderRecord:
+        validated = self._validate_record(record)
+        expected_status = expected_lifecycle_status.strip().upper()
+        expected_watermark = expected_last_observed_bar_end
+        if expected_watermark is not None:
+            self._format_datetime(expected_watermark)
+            expected_watermark = expected_watermark.astimezone(UTC)
+
+        with self._locked():
+            records = self.load()
+            existing = records.get(validated.paper_order_id)
+
+            if existing is None:
+                raise WebullPaperOrderStoreError(
+                    "PAPER_ORDER_NOT_FOUND"
+                )
+            if existing.idempotency_key != validated.idempotency_key:
+                raise WebullPaperOrderStoreError(
+                    "PAPER_ORDER_IDEMPOTENCY_CHANGED"
+                )
+            if (
+                existing.lifecycle_status != expected_status
+                or existing.last_observed_bar_end != expected_watermark
+            ):
+                raise WebullPaperOrderStoreConflictError(
+                    "PAPER_ORDER_CONFLICT"
+                )
+
+            records[validated.paper_order_id] = validated
+            self.save(records)
 
         return validated

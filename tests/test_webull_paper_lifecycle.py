@@ -125,15 +125,82 @@ def test_completed_bar_normalizes_aware_timestamps_to_utc():
 def test_pending_order_stays_pending_when_limit_is_not_touched(tmp_path):
     store = store_with_pending_open_order(tmp_path, limit_price=7.00)
     tracker = WebullPaperLifecycleTracker(store=store)
+    bar = completed_bar(low_price=7.01, close_price=7.05)
 
-    results = tracker.process_completed_bars([
-        completed_bar(low_price=7.01, close_price=7.05)
-    ])
+    results = tracker.process_completed_bars([bar])
 
     persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
     assert persisted.lifecycle_status == "ENTRY PENDING"
+    assert persisted.last_observed_bar_end == bar.ended_at
     assert results[0].outcome == "LIMIT_NOT_REACHED"
-    assert results[0].changed is False
+    assert results[0].changed is True
+
+
+def test_pending_watermark_survives_restart_and_rejects_old_bars(
+    tmp_path,
+):
+    store = store_with_pending_open_order(tmp_path, limit_price=7.00)
+    no_touch = completed_bar_at(
+        "14:10",
+        low_price=7.01,
+        close_price=7.05,
+    )
+
+    first = WebullPaperLifecycleTracker(
+        store=store
+    ).process_completed_bars([no_touch])[0]
+    restarted = WebullPaperLifecycleTracker(
+        store=WebullPaperOrderStore(store.path)
+    )
+    results = restarted.process_completed_bars([
+        completed_bar_at("14:05", low_price=6.95),
+        completed_bar(
+            started_at=datetime(2026, 8, 21, 14, 9, tzinfo=UTC),
+            ended_at=datetime(2026, 8, 21, 14, 15, tzinfo=UTC),
+            low_price=6.95,
+        ),
+    ])
+    persisted = WebullPaperOrderStore(store.path).load()["paper-1"]
+
+    assert first.outcome == "LIMIT_NOT_REACHED"
+    assert first.changed is True
+    assert [result.outcome for result in results] == [
+        "STALE_BAR",
+        "STALE_BAR",
+    ]
+    assert persisted.lifecycle_status == "ENTRY PENDING"
+    assert persisted.last_observed_bar_end == no_touch.ended_at
+
+
+@pytest.mark.parametrize(
+    "submitted_at",
+    [
+        datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+        datetime(2026, 8, 21, 14, 2, tzinfo=UTC),
+    ],
+    ids=["bar-ends-at-submission", "bar-straddles-submission"],
+)
+def test_pending_order_rejects_bar_started_before_submission(
+    tmp_path,
+    submitted_at,
+):
+    store = store_with_pending_open_order(
+        tmp_path,
+        limit_price=7.00,
+        submitted_at=submitted_at,
+    )
+    before = store.path.read_bytes()
+
+    result = WebullPaperLifecycleTracker(
+        store=store
+    ).process_completed_bars([
+        completed_bar(low_price=6.95)
+    ])[0]
+
+    assert result.outcome == "BAR_BEFORE_SUBMISSION"
+    assert result.changed is False
+    assert store.load()["paper-1"].lifecycle_status == "ENTRY PENDING"
+    assert store.path.read_bytes() == before
 
 
 def test_pending_order_opens_at_requested_limit(tmp_path):
@@ -407,6 +474,72 @@ def test_restart_rejects_bar_older_than_persisted_watermark(tmp_path):
     assert store.path.read_bytes() == before
 
 
+def test_concurrent_tracker_cannot_regress_closed_order(tmp_path):
+    real_store = store_with_open_order(tmp_path, fill_price=7.00)
+    closer = WebullPaperLifecycleTracker(
+        store=WebullPaperOrderStore(real_store.path)
+    )
+    close_bar = completed_bar(
+        started_at=datetime(2026, 8, 21, 14, 5, tzinfo=UTC),
+        ended_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+        high_price=7.55,
+        low_price=6.90,
+        close_price=7.45,
+    )
+
+    class InterleavingStore:
+        def __init__(self):
+            self.interleaved = False
+
+        def load(self):
+            return real_store.load()
+
+        def close_from_other_tracker(self):
+            if not self.interleaved:
+                self.interleaved = True
+                closer.process_completed_bars([close_bar])
+
+        def update(self, record):
+            self.close_from_other_tracker()
+            return real_store.update(record)
+
+        def update_if_current(
+            self,
+            record,
+            *,
+            expected_lifecycle_status,
+            expected_last_observed_bar_end,
+        ):
+            self.close_from_other_tracker()
+            return real_store.update_if_current(
+                record,
+                expected_lifecycle_status=expected_lifecycle_status,
+                expected_last_observed_bar_end=(
+                    expected_last_observed_bar_end
+                ),
+            )
+
+    stale_tracker = WebullPaperLifecycleTracker(
+        store=InterleavingStore()
+    )
+    result = stale_tracker.process_completed_bars([
+        completed_bar(
+            started_at=datetime(2026, 8, 21, 14, 10, tzinfo=UTC),
+            ended_at=datetime(2026, 8, 21, 14, 15, tzinfo=UTC),
+            high_price=7.30,
+            low_price=6.90,
+            close_price=7.10,
+        )
+    ])[0]
+    persisted = real_store.load()["paper-1"]
+
+    assert result.outcome == "CONCURRENT_UPDATE"
+    assert result.changed is False
+    assert result.resulting_status == "CLOSED"
+    assert persisted.lifecycle_status == "CLOSED"
+    assert persisted.exit_reason == "TARGET"
+
+
 def test_replaying_watermarked_open_bar_does_not_persist(tmp_path):
     store = store_with_pending_open_order(tmp_path, limit_price=7.00)
     entry_bar = completed_bar_at("14:05", low_price=6.95)
@@ -438,6 +571,9 @@ def test_persistence_failure_raises_sanitized_lifecycle_error(tmp_path):
             return real_store.load()
 
         def update(self, record):
+            raise WebullPaperOrderStoreError("write failed")
+
+        def update_if_current(self, record, **expected):
             raise WebullPaperOrderStoreError("write failed")
 
     with pytest.raises(
