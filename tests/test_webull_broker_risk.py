@@ -8,6 +8,7 @@ from trading_bot.webull_broker_risk import (
     WebullBrokerDailyLossGate,
     configured_webull_max_daily_loss,
 )
+from trading_bot.webull_approval import WebullApprovalQueue
 from trading_bot.webull_pnl_broker import (
     WebullPnlBrokerSnapshot,
     WebullPnlOrderSnapshot,
@@ -16,6 +17,10 @@ from trading_bot.webull_pnl_broker import (
 from trading_bot.webull_pnl_reconciler import (
     WebullPnlReconciliationResult,
     build_webull_pnl_state,
+)
+from trading_bot.webull_safety import (
+    WebullAccountState,
+    WebullOrderProposal,
 )
 
 
@@ -118,6 +123,55 @@ def gate_for(state, *, observed_at=NOW, clock=lambda: NOW, max_daily_loss=None):
         max_daily_loss=max_daily_loss,
     )
     return gate
+
+
+def test_fresh_observation_authorizes_paper_claim_after_unchanged_ledger():
+    """An old durable generation must not turn a fresh broker read stale."""
+    unchanged_state = replace(
+        verified_state(),
+        verified_at=NOW - timedelta(seconds=61),
+    )
+    decision = gate_for(
+        unchanged_state,
+        observed_at=NOW,
+    ).evaluate(target_date="2026-08-30")
+    queue = WebullApprovalQueue(
+        clock=lambda: NOW,
+        ttl_seconds=300,
+    )
+    account = WebullAccountState(
+        account_type="CASH",
+        available_cash=1000.0,
+        position_exposure=0.0,
+        open_buy_order_exposure=0.0,
+        data_is_current=True,
+    )
+    proposal = WebullOrderProposal(
+        symbol="OPEN",
+        side="BUY",
+        quantity=1,
+        limit_price=10.0,
+        manually_approved=False,
+    )
+    ticket = queue.create(
+        proposal=proposal,
+        account=account,
+    )
+    queue.approve(
+        approval_id=ticket.approval_id,
+        approval_token=ticket.approval_token,
+    )
+
+    claim = queue.claim_for_paper_submission(
+        approval_id=ticket.approval_id,
+        approval_token=ticket.approval_token,
+        proposal=proposal,
+        current_account=account,
+        broker_risk=decision,
+    )
+
+    assert decision.verified_at == NOW
+    assert claim.allowed
 
 
 def test_default_daily_loss_is_fifty(monkeypatch):

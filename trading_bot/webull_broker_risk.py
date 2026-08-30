@@ -202,7 +202,7 @@ class WebullBrokerDailyLossGate:
             allowed,
             "BROKER_RISK_APPROVED" if allowed else "BROKER_DAILY_LOSS_LIMIT_REACHED",
             target_date,
-            state.verified_at,
+            result.observed_at,
             state.generation,
             daily_realized_pnl,
             current_unrealized_pnl,
