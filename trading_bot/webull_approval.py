@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from .capital_allocator import (
     build_cash_safe_exposure_ceiling,
@@ -21,12 +23,18 @@ from .webull_approval_store import (
     StoredApprovalRecord,
     WebullApprovalStore,
 )
+from .webull_broker_risk import (
+    WebullBrokerRiskDecision,
+)
 from .webull_safety import (
     WebullAccountState,
     WebullOrderProposal,
     WebullSafetyDecision,
     WebullSafetyGate,
 )
+
+
+_EASTERN = ZoneInfo("America/New_York")
 
 
 class WebullApprovalError(RuntimeError):
@@ -231,6 +239,133 @@ class WebullApprovalQueue:
                 "APPROVAL_EXPIRED"
             )
 
+    def _require_broker_risk(
+        self,
+        decision: WebullBrokerRiskDecision | None,
+    ) -> None:
+        if decision is None:
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_DECISION_MISSING"
+            )
+        if not isinstance(
+            decision,
+            WebullBrokerRiskDecision,
+        ):
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RESULT_INVALID"
+            )
+        if (
+            not decision.allowed
+            or decision.reason != "BROKER_RISK_APPROVED"
+        ):
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                f"{decision.reason}"
+            )
+
+        try:
+            now = self._clock()
+        except Exception as error:
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RESULT_INVALID"
+            ) from error
+
+        if (
+            decision.allowed is not True
+            or not isinstance(decision.reason, str)
+            or not _aware_datetime(now)
+            or not _aware_datetime(decision.verified_at)
+        ):
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RESULT_INVALID"
+            )
+
+        try:
+            new_york_date = (
+                now.astimezone(_EASTERN)
+                .date()
+                .isoformat()
+            )
+            if (
+                decision.trading_date != new_york_date
+                or decision.verified_at
+                .astimezone(_EASTERN)
+                .date()
+                .isoformat() != new_york_date
+            ):
+                raise WebullApprovalError(
+                    "BROKER_RISK_CHECK_FAILED:"
+                    "BROKER_RISK_DATE_MISMATCH"
+                )
+            age_seconds = (
+                now.astimezone(UTC)
+                - decision.verified_at.astimezone(UTC)
+            ).total_seconds()
+        except WebullApprovalError:
+            raise
+        except Exception as error:
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RESULT_INVALID"
+            ) from error
+
+        if age_seconds < 0:
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_TIMESTAMP_FUTURE"
+            )
+        if age_seconds > 60:
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_STALE"
+            )
+
+        try:
+            if (
+                isinstance(decision.generation, bool)
+                or not isinstance(decision.generation, int)
+                or decision.generation <= 0
+            ):
+                raise ValueError("invalid generation")
+            daily_realized_pnl = _finite_number(
+                decision.daily_realized_pnl
+            )
+            current_unrealized_pnl = _finite_number(
+                decision.current_unrealized_pnl
+            )
+            marked_pnl = _finite_number(
+                decision.marked_pnl
+            )
+            max_daily_loss = _finite_number(
+                decision.max_daily_loss
+            )
+            remaining_daily_loss = _finite_number(
+                decision.remaining_daily_loss
+            )
+            if max_daily_loss <= 0:
+                raise ValueError("invalid loss limit")
+            if marked_pnl != round(
+                daily_realized_pnl + current_unrealized_pnl,
+                2,
+            ):
+                raise ValueError("inconsistent marked pnl")
+            if remaining_daily_loss != round(
+                max(max_daily_loss + marked_pnl, 0),
+                2,
+            ):
+                raise ValueError("inconsistent remaining loss")
+            if marked_pnl <= -max_daily_loss:
+                raise ValueError("loss limit reached")
+        except (TypeError, ValueError, OverflowError) as error:
+            raise WebullApprovalError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RESULT_INVALID"
+            ) from error
+
     def has_active_duplicate(
         self,
         proposal: WebullOrderProposal,
@@ -365,6 +500,7 @@ class WebullApprovalQueue:
         approval_token: str,
         proposal: WebullOrderProposal,
         current_account: WebullAccountState,
+        broker_risk: WebullBrokerRiskDecision | None = None,
     ) -> WebullSafetyDecision:
         record = self._get_record(approval_id)
         self._verify_token(
@@ -394,6 +530,8 @@ class WebullApprovalQueue:
             raise WebullApprovalError(
                 "ORDER_CHANGED_AFTER_APPROVAL"
             )
+
+        self._require_broker_risk(broker_risk)
 
         if WEBULL_TRADING_KILL_SWITCH:
             raise WebullApprovalError(
@@ -448,6 +586,7 @@ class WebullApprovalQueue:
         approval_token: str,
         proposal: WebullOrderProposal,
         current_account: WebullAccountState,
+        broker_risk: WebullBrokerRiskDecision | None = None,
     ) -> WebullSafetyDecision:
         """
         Consume an approved ticket for a local simulated
@@ -484,6 +623,8 @@ class WebullApprovalQueue:
             raise WebullApprovalError(
                 "ORDER_CHANGED_AFTER_APPROVAL"
             )
+
+        self._require_broker_risk(broker_risk)
 
         approved_proposal = WebullOrderProposal(
             symbol=proposal.symbol,
@@ -643,3 +784,20 @@ class WebullApprovalQueue:
             self._persist()
 
         return record.status
+
+
+def _aware_datetime(value: object) -> bool:
+    return (
+        isinstance(value, datetime)
+        and value.tzinfo is not None
+        and value.utcoffset() is not None
+    )
+
+
+def _finite_number(value: object) -> float:
+    if isinstance(value, bool):
+        raise ValueError("boolean is not a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite number")
+    return number

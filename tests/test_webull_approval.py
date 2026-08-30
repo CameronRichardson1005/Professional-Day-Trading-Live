@@ -1,11 +1,15 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from trading_bot.webull_approval import (
     WebullApprovalError,
     WebullApprovalQueue,
+)
+from trading_bot.webull_broker_risk import (
+    WebullBrokerRiskDecision,
 )
 from trading_bot.webull_safety import (
     WebullAccountState,
@@ -90,6 +94,171 @@ def approved_ticket(
     )
 
     return queue, ticket, order
+
+
+def allowed_broker_risk(
+    *,
+    verified_at=None,
+    trading_date=None,
+    generation=1,
+    daily_realized_pnl=0.0,
+    current_unrealized_pnl=0.0,
+    marked_pnl=0.0,
+    max_daily_loss=50.0,
+    remaining_daily_loss=50.0,
+):
+    verified_at = verified_at or datetime.now(UTC)
+    trading_date = trading_date or (
+        verified_at.astimezone(
+            ZoneInfo("America/New_York")
+        ).date().isoformat()
+    )
+    return WebullBrokerRiskDecision(
+        allowed=True,
+        reason="BROKER_RISK_APPROVED",
+        trading_date=trading_date,
+        verified_at=verified_at,
+        generation=generation,
+        daily_realized_pnl=daily_realized_pnl,
+        current_unrealized_pnl=current_unrealized_pnl,
+        marked_pnl=marked_pnl,
+        max_daily_loss=max_daily_loss,
+        remaining_daily_loss=remaining_daily_loss,
+    )
+
+
+@pytest.mark.parametrize(
+    "claim_method",
+    ["claim_for_submission", "claim_for_paper_submission"],
+)
+def test_claim_requires_broker_risk_decision_before_consumption(
+    claim_method,
+):
+    """Removing broker-risk authority must leave an approval reusable."""
+    queue, ticket, order = approved_ticket()
+
+    with pytest.raises(
+        WebullApprovalError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_RISK_DECISION_MISSING$"
+        ),
+    ):
+        getattr(queue, claim_method)(
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+            proposal=order,
+            current_account=cash_account(),
+        )
+
+    assert queue.status(ticket.approval_id) == "APPROVED"
+
+
+@pytest.mark.parametrize(
+    "claim_method",
+    ["claim_for_submission", "claim_for_paper_submission"],
+)
+def test_claim_rejects_blocked_broker_risk_before_consumption(
+    claim_method,
+):
+    """Ignoring a broker-loss block would consume unsafe approval authority."""
+    queue, ticket, order = approved_ticket()
+    blocked_risk = WebullBrokerRiskDecision(
+        allowed=False,
+        reason="BROKER_DAILY_LOSS_LIMIT_REACHED",
+        trading_date="2026-08-30",
+        verified_at=None,
+        generation=None,
+        daily_realized_pnl=None,
+        current_unrealized_pnl=None,
+        marked_pnl=None,
+        max_daily_loss=50.0,
+        remaining_daily_loss=None,
+    )
+
+    with pytest.raises(
+        WebullApprovalError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_DAILY_LOSS_LIMIT_REACHED$"
+        ),
+    ):
+        getattr(queue, claim_method)(
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+            proposal=order,
+            current_account=cash_account(),
+            broker_risk=blocked_risk,
+        )
+
+    assert queue.status(ticket.approval_id) == "APPROVED"
+
+
+@pytest.mark.parametrize(
+    ("age_seconds", "reason"),
+    [
+        (61, "BROKER_RISK_STALE"),
+        (-1, "BROKER_RISK_TIMESTAMP_FUTURE"),
+    ],
+)
+@pytest.mark.parametrize(
+    "claim_method",
+    ["claim_for_submission", "claim_for_paper_submission"],
+)
+def test_claim_rejects_noncurrent_allowed_broker_risk_before_consumption(
+    claim_method,
+    age_seconds,
+    reason,
+):
+    """Skipping broker-risk freshness would reuse stale execution authority."""
+    clock = MutableClock()
+    queue, ticket, order = approved_ticket(clock=clock)
+    broker_risk = allowed_broker_risk(
+        verified_at=clock.value - timedelta(seconds=age_seconds),
+        trading_date="2026-08-06",
+    )
+
+    with pytest.raises(
+        WebullApprovalError,
+        match=f"^BROKER_RISK_CHECK_FAILED:{reason}$",
+    ):
+        getattr(queue, claim_method)(
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+            proposal=order,
+            current_account=cash_account(),
+            broker_risk=broker_risk,
+        )
+
+    assert queue.status(ticket.approval_id) == "APPROVED"
+
+
+@pytest.mark.parametrize(
+    "claim_method",
+    ["claim_for_submission", "claim_for_paper_submission"],
+)
+def test_claim_rejects_malformed_broker_risk_before_consumption(
+    claim_method,
+):
+    """Accepting a non-decision object would create an implicit allow path."""
+    queue, ticket, order = approved_ticket()
+
+    with pytest.raises(
+        WebullApprovalError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_RISK_RESULT_INVALID$"
+        ),
+    ):
+        getattr(queue, claim_method)(
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+            proposal=order,
+            current_account=cash_account(),
+            broker_risk=object(),
+        )
+
+    assert queue.status(ticket.approval_id) == "APPROVED"
 
 
 def test_creates_pending_one_time_ticket():
@@ -232,6 +401,7 @@ def test_kill_switch_blocks_claim():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -254,6 +424,7 @@ def test_submission_disabled_blocks_claim():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -285,6 +456,7 @@ def test_order_change_after_approval_is_rejected():
             approval_token=ticket.approval_token,
             proposal=changed,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -317,6 +489,7 @@ def test_final_account_recheck_blocks_new_exposure():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=changed_account,
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -340,6 +513,7 @@ def test_successful_claim_is_consumed_once():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
         assert decision.allowed
@@ -356,6 +530,7 @@ def test_successful_claim_is_consumed_once():
                 approval_token=ticket.approval_token,
                 proposal=order,
                 current_account=cash_account(),
+                broker_risk=allowed_broker_risk(),
             )
 
 
@@ -419,6 +594,7 @@ def test_paper_claim_consumes_approved_ticket():
         approval_token=ticket.approval_token,
         proposal=order,
         current_account=cash_account(),
+        broker_risk=allowed_broker_risk(),
     )
 
     assert decision.allowed
@@ -447,6 +623,7 @@ def test_paper_claim_does_not_require_real_submission_flags():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
     assert decision.allowed
@@ -466,6 +643,7 @@ def test_paper_claim_rejects_changed_order():
             approval_token=ticket.approval_token,
             proposal=changed,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -486,6 +664,7 @@ def test_paper_claim_rechecks_current_account():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=changed_account,
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -497,6 +676,7 @@ def test_paper_claim_can_only_be_consumed_once():
         approval_token=ticket.approval_token,
         proposal=order,
         current_account=cash_account(),
+        broker_risk=allowed_broker_risk(),
     )
 
     with pytest.raises(
@@ -508,6 +688,7 @@ def test_paper_claim_can_only_be_consumed_once():
             approval_token=ticket.approval_token,
             proposal=order,
             current_account=cash_account(),
+            broker_risk=allowed_broker_risk(),
         )
 
 
@@ -519,6 +700,7 @@ def test_failed_paper_persistence_can_restore_approval():
         approval_token=ticket.approval_token,
         proposal=order,
         current_account=cash_account(),
+        broker_risk=allowed_broker_risk(),
     )
 
     assert queue.status(ticket.approval_id) == (
@@ -544,6 +726,7 @@ def test_paper_restore_rejects_changed_proposal():
         approval_token=ticket.approval_token,
         proposal=order,
         current_account=cash_account(),
+        broker_risk=allowed_broker_risk(),
     )
 
     with pytest.raises(
