@@ -19,7 +19,7 @@ This increment does not place, replace, modify, or cancel a broker order. Real W
 
 ## Existing Components
 
-`WebullPnlReconciler` already acquires complete read-only Webull order and position truth, validates pagination and broker identities, reconstructs FIFO lots, compares calculated inventory with broker positions, and commits only a verified ledger generation. A failed reconciliation preserves the last verified ledger but returns `verified=False`.
+`WebullPnlReconciler` already acquires complete read-only Webull order and position truth, validates pagination and broker identities, reconstructs FIFO lots, compares calculated inventory with broker positions, and commits only a verified ledger generation. A failed reconciliation preserves the last verified ledger but returns `verified=False`. Extend `WebullPnlReconciliationResult` with optional `observed_at`: every successful reconciliation sets it to the current broker snapshot time, even when unchanged economic state reuses the prior durable generation; failed reconciliation sets it to `None`.
 
 `WebullApprovalQueue` already performs the final proposal fingerprint, kill-switch, submission-enabled, account, and exposure checks before consuming an approval. `WebullPaperOrderService` already checks local paper cash and daily risk before calling the paper-approval claim.
 
@@ -49,9 +49,9 @@ Create `trading_bot/webull_broker_risk.py` with three public units:
 
 The trading date is parsed from `target_date` and evaluated in `America/New_York`. The caller's clock must be timezone-aware, and its New York date must equal `target_date`.
 
-An evaluation is eligible only when reconciliation returns `verified=True`, `outcome="VERIFIED"`, a non-`None` state, and a non-`None` broker-derived `verified_at`. The state generation must be positive.
+An evaluation is eligible only when reconciliation returns `verified=True`, `outcome="VERIFIED"`, a non-`None` state, and a non-`None` broker-derived `result.observed_at`. The state generation must be positive. Durable `state.verified_at` continues to identify the generation's last economic change and is not used as proof of the current read's freshness.
 
-Freshness is computed as `now_utc - state.verified_at`:
+Freshness is computed as `now_utc - result.observed_at`:
 
 - negative age blocks with `BROKER_RISK_TIMESTAMP_FUTURE`;
 - age greater than 60 seconds blocks with `BROKER_RISK_STALE`;
