@@ -4,6 +4,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from .webull_account_snapshot import (
     WebullAccountSnapshotClient,
@@ -11,6 +12,9 @@ from .webull_account_snapshot import (
 from .webull_approval import (
     WebullApprovalError,
     WebullApprovalQueue,
+)
+from .webull_broker_risk import (
+    WebullBrokerRiskDecision,
 )
 from .webull_paper_order_store import (
     WebullPaperOrderRecord,
@@ -45,6 +49,7 @@ class WebullPaperOrderService:
         self,
         *,
         approval_queue: WebullApprovalQueue,
+        broker_risk_gate,
         preview_store: WebullPreviewStore | None = None,
         snapshot_client: (
             WebullAccountSnapshotClient | None
@@ -67,6 +72,7 @@ class WebullPaperOrderService:
             paper_order_store
             or WebullPaperOrderStore()
         )
+        self.broker_risk_gate = broker_risk_gate
         self.clock = clock or (
             lambda: datetime.now(UTC)
         )
@@ -223,6 +229,35 @@ class WebullPaperOrderService:
                 paper_risk.reason
             )
 
+        target_date = submitted_at.astimezone(
+            ZoneInfo("America/New_York")
+        ).date().isoformat()
+
+        try:
+            broker_risk = self.broker_risk_gate.evaluate(
+                target_date=target_date
+            )
+        except Exception:
+            raise WebullPaperOrderServiceError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RECONCILIATION_FAILED"
+            ) from None
+
+        if not isinstance(
+            broker_risk,
+            WebullBrokerRiskDecision,
+        ):
+            raise WebullPaperOrderServiceError(
+                "BROKER_RISK_CHECK_FAILED:"
+                "BROKER_RISK_RESULT_INVALID"
+            )
+
+        if not broker_risk.allowed:
+            raise WebullPaperOrderServiceError(
+                "BROKER_RISK_CHECK_FAILED:"
+                f"{broker_risk.reason}"
+            )
+
         try:
             current_account = (
                 self.snapshot_client
@@ -241,6 +276,7 @@ class WebullPaperOrderService:
                     approval_token=approval_token,
                     proposal=proposal,
                     current_account=current_account,
+                    broker_risk=broker_risk,
                 )
             )
         except WebullApprovalError as error:

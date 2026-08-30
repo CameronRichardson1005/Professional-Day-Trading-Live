@@ -1,10 +1,14 @@
 from dataclasses import replace
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from trading_bot.webull_approval import (
     WebullApprovalQueue,
+)
+from trading_bot.webull_broker_risk import (
+    WebullBrokerRiskDecision,
 )
 from trading_bot.webull_paper_order_service import (
     WebullPaperOrderService,
@@ -36,6 +40,60 @@ class FakeSnapshotClient:
     ) -> WebullAccountState:
         self.calls += 1
         return self.account
+
+
+class FakeBrokerRiskGate:
+    def __init__(self, decision):
+        self.decision = decision
+        self.calls = []
+
+    def evaluate(self, *, target_date):
+        self.calls.append(target_date)
+        if isinstance(self.decision, Exception):
+            raise self.decision
+        return self.decision
+
+
+SERVICE_NOW = datetime(
+    2026,
+    8,
+    6,
+    20,
+    1,
+    tzinfo=UTC,
+)
+
+
+def allowed_broker_risk():
+    return WebullBrokerRiskDecision(
+        allowed=True,
+        reason="BROKER_RISK_APPROVED",
+        trading_date=SERVICE_NOW.astimezone(
+            ZoneInfo("America/New_York")
+        ).date().isoformat(),
+        verified_at=SERVICE_NOW,
+        generation=1,
+        daily_realized_pnl=0.0,
+        current_unrealized_pnl=0.0,
+        marked_pnl=0.0,
+        max_daily_loss=50.0,
+        remaining_daily_loss=50.0,
+    )
+
+
+def blocked_broker_risk():
+    return WebullBrokerRiskDecision(
+        allowed=False,
+        reason="BROKER_DAILY_LOSS_LIMIT_REACHED",
+        trading_date="2026-08-06",
+        verified_at=None,
+        generation=None,
+        daily_realized_pnl=None,
+        current_unrealized_pnl=None,
+        marked_pnl=None,
+        max_daily_loss=50.0,
+        remaining_daily_loss=None,
+    )
 
 
 def cash_account(
@@ -75,7 +133,9 @@ def build_service(tmp_path):
         }
     ])
 
-    queue = WebullApprovalQueue()
+    queue = WebullApprovalQueue(
+        clock=lambda: SERVICE_NOW,
+    )
 
     proposal = WebullOrderProposal(
         symbol="OPEN",
@@ -105,17 +165,13 @@ def build_service(tmp_path):
 
     service = WebullPaperOrderService(
         approval_queue=queue,
+        broker_risk_gate=FakeBrokerRiskGate(
+            allowed_broker_risk()
+        ),
         preview_store=preview_store,
         snapshot_client=snapshot,
         paper_order_store=store,
-        clock=lambda: datetime(
-            2026,
-            8,
-            6,
-            20,
-            1,
-            tzinfo=UTC,
-        ),
+        clock=lambda: SERVICE_NOW,
         id_factory=lambda: "paper-order-1",
     )
 
@@ -156,6 +212,93 @@ def test_approved_preview_creates_paper_order(
     persisted = store.load()["paper-order-1"]
 
     assert persisted == result
+
+
+def test_broker_daily_loss_block_preserves_approval_and_paper_store(
+    tmp_path,
+):
+    """Skipping a broker-loss block would consume an unsafe approval."""
+    service, queue, ticket, snapshot, store = (
+        build_service(tmp_path)
+    )
+    gate = FakeBrokerRiskGate(blocked_broker_risk())
+    service.broker_risk_gate = gate
+
+    with pytest.raises(
+        WebullPaperOrderServiceError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_DAILY_LOSS_LIMIT_REACHED$"
+        ),
+    ):
+        service.submit_paper_order(
+            symbol="OPEN",
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+        )
+
+    assert gate.calls == ["2026-08-06"]
+    assert snapshot.calls == 0
+    assert queue.status(ticket.approval_id) == "APPROVED"
+    assert store.load() == {}
+
+
+def test_broker_risk_gate_exception_preserves_approval_and_paper_store(
+    tmp_path,
+):
+    """Leaking a broker-gate failure would make approval reuse unsafe."""
+    service, queue, ticket, snapshot, store = (
+        build_service(tmp_path)
+    )
+    gate = FakeBrokerRiskGate(RuntimeError("broker detail"))
+    service.broker_risk_gate = gate
+
+    with pytest.raises(
+        WebullPaperOrderServiceError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_RISK_RECONCILIATION_FAILED$"
+        ),
+    ):
+        service.submit_paper_order(
+            symbol="OPEN",
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+        )
+
+    assert gate.calls == ["2026-08-06"]
+    assert snapshot.calls == 0
+    assert queue.status(ticket.approval_id) == "APPROVED"
+    assert store.load() == {}
+
+
+def test_malformed_broker_risk_result_preserves_approval_and_paper_store(
+    tmp_path,
+):
+    """Accepting a malformed broker decision could bypass the risk gate."""
+    service, queue, ticket, snapshot, store = (
+        build_service(tmp_path)
+    )
+    gate = FakeBrokerRiskGate(object())
+    service.broker_risk_gate = gate
+
+    with pytest.raises(
+        WebullPaperOrderServiceError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_RISK_RESULT_INVALID$"
+        ),
+    ):
+        service.submit_paper_order(
+            symbol="OPEN",
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+        )
+
+    assert gate.calls == ["2026-08-06"]
+    assert snapshot.calls == 0
+    assert queue.status(ticket.approval_id) == "APPROVED"
+    assert store.load() == {}
 
 
 def test_duplicate_paper_submission_is_blocked(
@@ -218,6 +361,9 @@ def test_unapproved_ticket_is_rejected(tmp_path):
 
     service = WebullPaperOrderService(
         approval_queue=queue,
+        broker_risk_gate=FakeBrokerRiskGate(
+            allowed_broker_risk()
+        ),
         preview_store=preview_store,
         snapshot_client=FakeSnapshotClient(
             cash_account()
@@ -299,6 +445,9 @@ def test_missing_preview_is_rejected(tmp_path):
 
     service = WebullPaperOrderService(
         approval_queue=queue,
+        broker_risk_gate=FakeBrokerRiskGate(
+            allowed_broker_risk()
+        ),
         preview_store=WebullPreviewStore(
             tmp_path / "missing.json"
         ),
