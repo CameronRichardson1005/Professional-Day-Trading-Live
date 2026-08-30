@@ -75,6 +75,7 @@ class WebullPnlReconciliationResult:
     daily_snapshot: WebullDailyPnlSnapshot | None
     diagnostic_code: str | None = None
     appended_daily_snapshots: tuple[WebullDailyPnlSnapshot, ...] = ()
+    observed_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -923,6 +924,7 @@ class WebullPnlReconciler:
                     "VERIFIED",
                     previous,
                     daily,
+                    observed_at=broker.observed_at,
                 )
             committed = self.store.commit(
                 next_state,
@@ -947,4 +949,5 @@ class WebullPnlReconciler:
                 snapshot for snapshot in committed.daily_snapshots
                 if snapshot.generation == committed.generation
             ),
+            observed_at=broker.observed_at,
         )

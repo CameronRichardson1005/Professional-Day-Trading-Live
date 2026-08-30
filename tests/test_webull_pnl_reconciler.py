@@ -1307,29 +1307,27 @@ def test_later_observed_at_with_identical_economics_preserves_ledger_bytes(tmp_p
         positions=(position("OPEN", 10, 10.25),),
         observed_at="2026-08-27T20:05:00Z",
     )
-    verified = build_webull_pnl_state(
-        previous=None,
-        broker=first,
-        history_start_date="2026-08-01",
-        target_date="2026-08-27",
-        final_mark=True,
-    )
     store = WebullPnlLedgerStore(tmp_path / "pnl.json")
-    store.commit(verified, expected_generation=None)
+    reader = FakeBrokerReader(first)
+    reconciler = WebullPnlReconciler(
+        store=store,
+        broker_reader=reader,
+        history_start_date="2026-08-01",
+    )
+    first_result = reconciler.reconcile(target_date="2026-08-27", final_mark=True)
     before = store.path.read_bytes()
     later_observation = replace(
         first,
         observed_at=datetime(2026, 8, 27, 20, 10, tzinfo=UTC),
     )
+    reader.snapshot = later_observation
+    result = reconciler.reconcile(target_date="2026-08-27", final_mark=True)
 
-    result = WebullPnlReconciler(
-        store=store,
-        broker_reader=FakeBrokerReader(later_observation),
-        history_start_date="2026-08-01",
-    ).reconcile(target_date="2026-08-27", final_mark=True)
-
+    assert first_result.verified is True
     assert result.verified is True
-    assert result.state == verified
+    assert result.state.generation == first_result.state.generation
+    assert result.state.verified_at == first_result.state.verified_at
+    assert result.observed_at == later_observation.observed_at
     assert store.path.read_bytes() == before
 
 
