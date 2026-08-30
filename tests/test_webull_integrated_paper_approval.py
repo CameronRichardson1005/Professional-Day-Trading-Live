@@ -471,3 +471,123 @@ def test_confirmation_risk_display_failure_does_not_bypass_final_gate(
         "NO WEBULL BROKER ORDER WAS SUBMITTED"
         in output
     )
+
+
+def test_paper_submission_passes_broker_risk_gate_to_service(
+    monkeypatch,
+):
+    import trading_bot.bot as bot_module
+
+    bot = object.__new__(TradingBot)
+    approval_queue = object()
+    broker_risk_gate = object()
+    expected_record = SimpleNamespace(status="PAPER SUBMITTED")
+    constructed = []
+
+    class CapturingService:
+        def __init__(self, **kwargs):
+            constructed.append(kwargs)
+
+        def submit_paper_order(self, **kwargs):
+            assert kwargs == {
+                "symbol": "OPEN",
+                "approval_id": "approval-1",
+                "approval_token": "secret-token",
+            }
+            return expected_record
+
+    bot.webull_approval_queue = approval_queue
+    bot._build_webull_broker_risk_gate = lambda: broker_risk_gate
+    monkeypatch.setattr(
+        bot_module,
+        "WebullPaperOrderService",
+        CapturingService,
+    )
+
+    returned = bot.submit_webull_paper_order(
+        symbol="OPEN",
+        approval_id="approval-1",
+        approval_token="secret-token",
+    )
+
+    assert returned is expected_record
+    assert constructed == [{
+        "approval_queue": approval_queue,
+        "broker_risk_gate": broker_risk_gate,
+    }]
+
+
+def test_preview_approval_request_and_confirmation_do_not_build_broker_risk_gate(
+    monkeypatch,
+):
+    import trading_bot.bot as bot_module
+
+    now = datetime.now(UTC)
+    ticket = WebullApprovalTicket(
+        approval_id="approval-1",
+        approval_token="secret-token",
+        symbol="OPEN",
+        quantity=25,
+        limit_price=4.25,
+        proposed_exposure=106.25,
+        created_at=now,
+        expires_at=now,
+    )
+
+    class ApprovalQueue:
+        def __init__(self):
+            self.calls = []
+
+        def has_active_duplicate(self, proposal):
+            self.calls.append(("duplicate", proposal.symbol))
+            return False
+
+        def create(self, *, proposal, account):
+            self.calls.append(("create", proposal.symbol, account))
+            return ticket
+
+        def approve(self, *, approval_id, approval_token):
+            self.calls.append(("approve", approval_id, approval_token))
+
+        def status(self, approval_id):
+            self.calls.append(("status", approval_id))
+            return "APPROVED"
+
+    class PreviewStore:
+        def load_preview(self, symbol):
+            assert symbol == "OPEN"
+            return {
+                "status": "PREVIEW READY",
+                "createdAt": now.isoformat(),
+                "quantity": 25,
+                "limitPrice": 4.25,
+                "proposedExposure": 106.25,
+            }
+
+    class SnapshotClient:
+        def get_account_state(self):
+            return "account-state"
+
+    bot = object.__new__(TradingBot)
+    bot.webull_approval_queue = ApprovalQueue()
+    bot._build_webull_broker_risk_gate = lambda: (_ for _ in ()).throw(
+        AssertionError("Preview approval must not build broker risk gate.")
+    )
+    monkeypatch.setattr(bot_module, "WebullPreviewStore", PreviewStore)
+    monkeypatch.setattr(
+        bot_module,
+        "WebullAccountSnapshotClient",
+        SnapshotClient,
+    )
+
+    assert bot.request_webull_approval("open") is ticket
+    assert bot.confirm_webull_approval(
+        approval_id="approval-1",
+        approval_token="secret-token",
+    ) == "APPROVED"
+    assert bot.webull_approval_queue.calls == [
+        ("duplicate", "OPEN"),
+        ("create", "OPEN", "account-state"),
+        ("approve", "approval-1", "secret-token"),
+        ("status", "approval-1"),
+    ]

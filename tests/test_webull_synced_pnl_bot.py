@@ -325,6 +325,28 @@ def test_factory_graph_has_no_order_mutation_methods(monkeypatch, tmp_path):
         )
 
 
+def test_broker_risk_gate_receives_the_pnl_reconciler(monkeypatch):
+    bot = object.__new__(TradingBot)
+    reconciler = object()
+    constructed = []
+
+    class CapturingGate:
+        def __init__(self, *, reconciler):
+            constructed.append(reconciler)
+
+    bot._build_webull_pnl_reconciler = lambda: reconciler
+    monkeypatch.setattr(
+        bot_module,
+        "WebullBrokerDailyLossGate",
+        CapturingGate,
+        raising=False,
+    )
+
+    bot._build_webull_broker_risk_gate()
+
+    assert constructed == [reconciler]
+
+
 def test_hard_safety_constants_remain_literal():
     assert config.WEBULL_ORDER_SUBMISSION_ENABLED is False
     assert config.WEBULL_TRADING_KILL_SWITCH is True

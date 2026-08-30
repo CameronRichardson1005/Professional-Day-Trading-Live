@@ -25,6 +25,7 @@ from .webull_pnl_reconciler import (
     WebullPnlReconciler,
     WebullPnlReconciliationResult,
 )
+from .webull_broker_risk import WebullBrokerDailyLossGate
 from .webull_approval import (
     WebullApprovalError,
     WebullApprovalQueue,
@@ -2014,6 +2015,11 @@ class TradingBot:
             broker_reader=WebullPnlBrokerReader(),
             history_start_date=WEBULL_PNL_HISTORY_START_DATE,
             preview_store=WebullPreviewStore(),
+        )
+
+    def _build_webull_broker_risk_gate(self) -> WebullBrokerDailyLossGate:
+        return WebullBrokerDailyLossGate(
+            reconciler=self._build_webull_pnl_reconciler(),
         )
 
     @staticmethod
@@ -5010,6 +5016,7 @@ class TradingBot:
 
         service = WebullPaperOrderService(
             approval_queue=self.webull_approval_queue,
+            broker_risk_gate=self._build_webull_broker_risk_gate(),
         )
 
         return service.submit_paper_order(
