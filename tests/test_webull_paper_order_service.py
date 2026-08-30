@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -301,6 +301,55 @@ def test_malformed_broker_risk_result_preserves_approval_and_paper_store(
     assert store.load() == {}
 
 
+@pytest.mark.parametrize(
+    "decision",
+    [
+        replace(
+            allowed_broker_risk(),
+            reason="UNTRUSTED_ALLOWED_REASON",
+        ),
+        replace(
+            allowed_broker_risk(),
+            verified_at=SERVICE_NOW - timedelta(
+                seconds=61
+            ),
+        ),
+        replace(
+            blocked_broker_risk(),
+            reason="untrusted broker detail",
+        ),
+    ],
+)
+def test_invalid_broker_risk_decision_preserves_approval_and_paper_store(
+    tmp_path,
+    decision,
+):
+    """Malformed gate authority must fail before any account access."""
+    service, queue, ticket, snapshot, store = (
+        build_service(tmp_path)
+    )
+    gate = FakeBrokerRiskGate(decision)
+    service.broker_risk_gate = gate
+
+    with pytest.raises(
+        WebullPaperOrderServiceError,
+        match=(
+            "^BROKER_RISK_CHECK_FAILED:"
+            "BROKER_RISK_RESULT_INVALID$"
+        ),
+    ):
+        service.submit_paper_order(
+            symbol="OPEN",
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+        )
+
+    assert gate.calls == ["2026-08-06"]
+    assert snapshot.calls == 0
+    assert queue.status(ticket.approval_id) == "APPROVED"
+    assert store.load() == {}
+
+
 def test_duplicate_paper_submission_is_blocked(
     tmp_path,
 ):
@@ -345,7 +394,9 @@ def test_unapproved_ticket_is_rejected(tmp_path):
         }
     ])
 
-    queue = WebullApprovalQueue()
+    queue = WebullApprovalQueue(
+        clock=lambda: SERVICE_NOW,
+    )
 
     proposal = WebullOrderProposal(
         symbol="OPEN",
@@ -371,6 +422,7 @@ def test_unapproved_ticket_is_rejected(tmp_path):
         paper_order_store=WebullPaperOrderStore(
             tmp_path / "paper-orders.json"
         ),
+        clock=lambda: SERVICE_NOW,
     )
 
     with pytest.raises(

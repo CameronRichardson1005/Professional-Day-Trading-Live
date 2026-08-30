@@ -14,7 +14,7 @@ from .webull_approval import (
     WebullApprovalQueue,
 )
 from .webull_broker_risk import (
-    WebullBrokerRiskDecision,
+    validate_webull_broker_risk_decision,
 )
 from .webull_paper_order_store import (
     WebullPaperOrderRecord,
@@ -243,19 +243,23 @@ class WebullPaperOrderService:
                 "BROKER_RISK_RECONCILIATION_FAILED"
             ) from None
 
-        if not isinstance(
-            broker_risk,
-            WebullBrokerRiskDecision,
-        ):
+        broker_risk_validation = (
+            validate_webull_broker_risk_decision(
+                decision=broker_risk,
+                now=submitted_at,
+            )
+        )
+
+        if not broker_risk_validation.is_valid:
             raise WebullPaperOrderServiceError(
                 "BROKER_RISK_CHECK_FAILED:"
                 "BROKER_RISK_RESULT_INVALID"
             )
 
-        if not broker_risk.allowed:
+        if not broker_risk_validation.allowed:
             raise WebullPaperOrderServiceError(
                 "BROKER_RISK_CHECK_FAILED:"
-                f"{broker_risk.reason}"
+                f"{broker_risk_validation.reason}"
             )
 
         try:

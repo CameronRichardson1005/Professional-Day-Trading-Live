@@ -32,6 +32,152 @@ class WebullBrokerRiskDecision:
     remaining_daily_loss: float | None
 
 
+@dataclass(frozen=True)
+class WebullBrokerRiskValidation:
+    is_valid: bool
+    allowed: bool
+    reason: str
+
+
+_BLOCKED_BROKER_RISK_REASONS = frozenset({
+    "BROKER_DAILY_LOSS_LIMIT_REACHED",
+    "BROKER_RISK_RECONCILIATION_FAILED",
+    "BROKER_RISK_RESULT_INVALID",
+    "BROKER_RISK_STATE_MISSING",
+    "BROKER_RISK_DATE_MISMATCH",
+    "BROKER_RISK_CLOCK_INVALID",
+    "BROKER_RISK_TIMESTAMP_FUTURE",
+    "BROKER_RISK_STALE",
+    "BROKER_RISK_UNREALIZED_PNL_MISSING",
+    "BROKER_RISK_NUMERIC_INVALID",
+    "INVALID_WEBULL_MAX_DAILY_LOSS",
+})
+
+
+def validate_webull_broker_risk_decision(
+    *,
+    decision: object,
+    now: object,
+) -> WebullBrokerRiskValidation:
+    """Return sanitized execution authority for a broker-risk decision."""
+    invalid = WebullBrokerRiskValidation(
+        is_valid=False,
+        allowed=False,
+        reason="BROKER_RISK_RESULT_INVALID",
+    )
+
+    if not isinstance(decision, WebullBrokerRiskDecision):
+        return invalid
+
+    if decision.allowed is False:
+        if (
+            isinstance(decision.reason, str)
+            and decision.reason in _BLOCKED_BROKER_RISK_REASONS
+        ):
+            return WebullBrokerRiskValidation(
+                is_valid=True,
+                allowed=False,
+                reason=decision.reason,
+            )
+        return invalid
+
+    try:
+        valid_allowed_decision = (
+            decision.allowed is True
+            and decision.reason == "BROKER_RISK_APPROVED"
+            and _aware_datetime(now)
+            and _aware_datetime(decision.verified_at)
+        )
+    except Exception:
+        return invalid
+    if not valid_allowed_decision:
+        return invalid
+
+    try:
+        trading_date = date.fromisoformat(
+            decision.trading_date
+        )
+    except (TypeError, ValueError):
+        return invalid
+
+    try:
+        now_date = now.astimezone(_EASTERN).date()
+        verified_date = decision.verified_at.astimezone(
+            _EASTERN
+        ).date()
+    except Exception:
+        return invalid
+    if trading_date != now_date or verified_date != now_date:
+        return WebullBrokerRiskValidation(
+            is_valid=False,
+            allowed=False,
+            reason="BROKER_RISK_DATE_MISMATCH",
+        )
+
+    try:
+        age_seconds = (
+            now.astimezone(UTC)
+            - decision.verified_at.astimezone(UTC)
+        ).total_seconds()
+    except Exception:
+        return invalid
+    if age_seconds < 0:
+        return WebullBrokerRiskValidation(
+            is_valid=False,
+            allowed=False,
+            reason="BROKER_RISK_TIMESTAMP_FUTURE",
+        )
+    if age_seconds > 60:
+        return WebullBrokerRiskValidation(
+            is_valid=False,
+            allowed=False,
+            reason="BROKER_RISK_STALE",
+        )
+
+    try:
+        if (
+            isinstance(decision.generation, bool)
+            or not isinstance(decision.generation, int)
+            or decision.generation <= 0
+        ):
+            raise ValueError("invalid generation")
+        daily_realized_pnl = _finite_number(
+            decision.daily_realized_pnl
+        )
+        current_unrealized_pnl = _finite_number(
+            decision.current_unrealized_pnl
+        )
+        marked_pnl = _finite_number(decision.marked_pnl)
+        max_daily_loss = _finite_number(
+            decision.max_daily_loss
+        )
+        remaining_daily_loss = _finite_number(
+            decision.remaining_daily_loss
+        )
+        if max_daily_loss <= 0:
+            raise ValueError("invalid loss limit")
+        if marked_pnl != round(
+            daily_realized_pnl + current_unrealized_pnl,
+            2,
+        ):
+            raise ValueError("inconsistent marked pnl")
+        if remaining_daily_loss != round(
+            max(max_daily_loss + marked_pnl, 0),
+            2,
+        ):
+            raise ValueError("inconsistent remaining loss")
+        if marked_pnl <= -max_daily_loss:
+            raise ValueError("loss limit reached")
+    except Exception:
+        return invalid
+
+    return WebullBrokerRiskValidation(
+        is_valid=True,
+        allowed=True,
+        reason="BROKER_RISK_APPROVED",
+    )
+
+
 def configured_webull_max_daily_loss() -> float:
     raw = os.getenv("WEBULL_MAX_DAILY_LOSS", "50.00")
     try:
