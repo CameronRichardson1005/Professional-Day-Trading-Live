@@ -141,6 +141,7 @@ class WebullBrokerDailyLossGate:
             max_snapshot_age_seconds = _finite_number(self.max_snapshot_age_seconds)
             if max_snapshot_age_seconds < 0:
                 raise ValueError("negative snapshot age")
+            max_snapshot_age_seconds = min(max_snapshot_age_seconds, 60.0)
         except (TypeError, ValueError, OverflowError):
             return self._blocked(
                 reason="BROKER_RISK_RESULT_INVALID", target_date=target_date,

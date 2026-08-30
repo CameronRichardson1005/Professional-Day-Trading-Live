@@ -1,4 +1,5 @@
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 import time
 
 import pytest
@@ -7,12 +8,15 @@ from trading_bot.webull_broker_risk import (
     WebullBrokerDailyLossGate,
     configured_webull_max_daily_loss,
 )
-from trading_bot.webull_pnl_ledger import (
-    WebullPnlLedgerState,
-    WebullPnlRealizedMatch,
-    WebullPnlTrade,
+from trading_bot.webull_pnl_broker import (
+    WebullPnlBrokerSnapshot,
+    WebullPnlOrderSnapshot,
+    WebullPnlPositionSnapshot,
 )
-from trading_bot.webull_pnl_reconciler import WebullPnlReconciliationResult
+from trading_bot.webull_pnl_reconciler import (
+    WebullPnlReconciliationResult,
+    build_webull_pnl_state,
+)
 
 
 NOW = datetime(2026, 8, 30, 14, 30, tzinfo=UTC)
@@ -30,56 +34,73 @@ class RecordingReconciler:
         return self.result
 
 
-def realized_match(*, sell_time=NOW, pnl=0.0):
-    return WebullPnlRealizedMatch(
-        match_key="match-1",
-        buy_order_key="buy-1",
-        sell_order_key="sell-1",
-        symbol="OPEN",
-        buy_time=NOW - timedelta(days=1),
-        sell_time=sell_time,
-        quantity=1.0,
-        buy_price=10.0,
-        sell_price=10.0 + pnl,
-        gross_cost=10.0,
-        gross_proceeds=10.0 + pnl,
-        gross_realized_pnl=pnl,
-        return_pct=pnl * 10,
+def filled_order(key, side, quantity, price, filled_at, *, symbol="OPEN"):
+    return WebullPnlOrderSnapshot(
+        order_key=f"{key}:broker-{key}",
+        client_order_id=key,
+        broker_order_id=f"broker-{key}",
+        symbol=symbol,
+        side=side,
+        broker_status="FILLED",
+        total_quantity=float(quantity),
+        limit_price=float(price),
+        filled_quantity=float(quantity),
+        filled_price=float(price),
+        filled_at=filled_at,
     )
 
 
-def open_trade(unrealized, *, status="OPEN", market_price=10.0):
-    return WebullPnlTrade(
-        trade_key=f"trade-{status}",
-        symbol="OPEN",
-        status=status,
-        opened_at=NOW - timedelta(days=1),
-        closed_at=None,
-        initial_quantity=1.0,
-        remaining_quantity=1.0,
-        buy_price=10.0,
-        last_sell_price=None,
-        market_price=market_price,
-        gross_realized_pnl=0.0,
-        gross_unrealized_pnl=unrealized,
-        strategy_name=None,
-        fibonacci_target=None,
-        stop_price=None,
-        preview_match_status="UNMATCHED",
+def position(symbol, quantity, market_price):
+    return WebullPnlPositionSnapshot(
+        symbol=symbol,
+        quantity=float(quantity),
+        market_price=float(market_price),
+        market_value=round(float(quantity) * float(market_price), 2),
     )
 
 
-def verified_state(*, matches=(), trades=(), generation=1):
-    return WebullPnlLedgerState(
-        generation=generation,
-        verified_at=NOW - timedelta(minutes=5),
+def broker_state(*, orders, positions, observed_at=NOW, target_date="2026-08-30"):
+    target = date.fromisoformat(target_date)
+    return build_webull_pnl_state(
+        previous=None,
+        broker=WebullPnlBrokerSnapshot(
+            orders=tuple(orders),
+            positions=tuple(positions),
+            observed_at=observed_at,
+            history_start_date="2026-08-01",
+            history_end_date=(target + timedelta(days=1)).isoformat(),
+        ),
         history_start_date="2026-08-01",
-        history_end_date="2026-08-30",
-        orders=(),
-        open_lots=(),
-        realized_matches=tuple(matches),
-        trades=tuple(trades),
-        daily_snapshots=(),
+        target_date=target_date,
+        final_mark=False,
+    )
+
+
+def verified_state():
+    return broker_state(
+        orders=(filled_order("buy-1", "BUY", 1, 10, NOW - timedelta(days=1)),),
+        positions=(position("OPEN", 1, 10),),
+    )
+
+
+def malformed_trade_state(**trade_changes):
+    """Return a deliberately malformed copy for evaluator fail-closed tests only."""
+    state = verified_state()
+    return replace(state, trades=(replace(state.trades[0], **trade_changes),))
+
+
+def malformed_realized_match_state(**match_changes):
+    """Return a deliberately malformed copy for evaluator fail-closed tests only."""
+    state = broker_state(
+        orders=(
+            filled_order("buy-1", "BUY", 1, 10, NOW - timedelta(days=1)),
+            filled_order("sell-1", "SELL", 1, 11, NOW - timedelta(hours=1)),
+        ),
+        positions=(),
+    )
+    return replace(
+        state,
+        realized_matches=(replace(state.realized_matches[0], **match_changes),),
     )
 
 
@@ -121,8 +142,12 @@ def test_invalid_limit_blocks(monkeypatch, value):
 )
 def test_loss_boundary(unrealized, allowed, reason):
     """Changing the inclusive loss threshold must change the entry decision."""
+    state = broker_state(
+        orders=(filled_order("loss-buy", "BUY", 1, 100, NOW - timedelta(days=1)),),
+        positions=(position("OPEN", 1, 100 + unrealized),),
+    )
     decision = gate_for(
-        verified_state(trades=(open_trade(unrealized),)),
+        state,
         max_daily_loss=50,
     ).evaluate(target_date="2026-08-30")
     assert decision.allowed is allowed
@@ -134,12 +159,25 @@ def test_realized_pnl_uses_new_york_sell_date_for_prior_day_buy(monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     try:
+        observed_at = datetime(2026, 8, 30, 1, 9, 30, tzinfo=UTC)
         decision = gate_for(
-            verified_state(matches=(realized_match(
-                sell_time=datetime(2026, 8, 30, 1, 0, tzinfo=UTC), pnl=-12.5,
-            ),)),
+            broker_state(
+                orders=(
+                    filled_order(
+                        "prior-buy", "BUY", 1, 100,
+                        datetime(2026, 8, 29, 14, 0, tzinfo=UTC),
+                    ),
+                    filled_order(
+                        "today-sell", "SELL", 1, 87.5,
+                        datetime(2026, 8, 30, 1, 0, tzinfo=UTC),
+                    ),
+                ),
+                positions=(),
+                observed_at=observed_at,
+                target_date="2026-08-29",
+            ),
             max_daily_loss=50,
-            observed_at=datetime(2026, 8, 30, 1, 9, 30, tzinfo=UTC),
+            observed_at=observed_at,
             clock=lambda: datetime(2026, 8, 30, 1, 10, tzinfo=UTC),
         ).evaluate(target_date="2026-08-29")
     finally:
@@ -151,19 +189,36 @@ def test_realized_pnl_uses_new_york_sell_date_for_prior_day_buy(monkeypatch):
 
 def test_open_and_partial_trades_both_contribute_unrealized_pnl():
     """Dropping partial positions would understate the whole-account loss."""
-    decision = gate_for(verified_state(trades=(
-        open_trade(-10), open_trade(-7.5, status="PARTIALLY CLOSED"),
-    ))).evaluate(target_date="2026-08-30")
-    assert decision.current_unrealized_pnl == -17.5
-    assert decision.marked_pnl == -17.5
+    state = broker_state(
+        orders=(
+            filled_order("open-buy", "BUY", 1, 20, NOW - timedelta(days=1), symbol="OPEN"),
+            filled_order("partial-buy", "BUY", 2, 10, NOW - timedelta(days=1), symbol="PARTIAL"),
+            filled_order("partial-sell", "SELL", 1, 12, NOW - timedelta(hours=2), symbol="PARTIAL"),
+        ),
+        positions=(position("OPEN", 1, 10), position("PARTIAL", 1, 5)),
+    )
+    decision = gate_for(state).evaluate(target_date="2026-08-30")
+    assert {trade.status for trade in state.trades} == {"OPEN", "PARTIALLY CLOSED"}
+    assert decision.daily_realized_pnl == 2.0
+    assert decision.current_unrealized_pnl == -15.0
+    assert decision.marked_pnl == -13.0
 
 
 def test_gains_offset_losses_in_marked_pnl():
     """Netting gains against losses must preserve the account's marked total."""
-    decision = gate_for(verified_state(
-        matches=(realized_match(pnl=-40), realized_match(pnl=15)),
-        trades=(open_trade(-10), open_trade(5, status="PARTIALLY CLOSED")),
-    )).evaluate(target_date="2026-08-30")
+    state = broker_state(
+        orders=(
+            filled_order("loss-buy", "BUY", 1, 100, NOW - timedelta(days=1), symbol="LOSS"),
+            filled_order("loss-sell", "SELL", 1, 60, NOW - timedelta(hours=4), symbol="LOSS"),
+            filled_order("gain-buy", "BUY", 1, 100, NOW - timedelta(days=1), symbol="GAIN"),
+            filled_order("gain-sell", "SELL", 1, 115, NOW - timedelta(hours=3), symbol="GAIN"),
+            filled_order("open-buy", "BUY", 1, 100, NOW - timedelta(days=1), symbol="OPEN"),
+            filled_order("partial-buy", "BUY", 2, 100, NOW - timedelta(days=1), symbol="PARTIAL"),
+            filled_order("partial-sell", "SELL", 1, 100, NOW - timedelta(hours=2), symbol="PARTIAL"),
+        ),
+        positions=(position("OPEN", 1, 90), position("PARTIAL", 1, 105)),
+    )
+    decision = gate_for(state).evaluate(target_date="2026-08-30")
     assert decision.marked_pnl == -30.0
     assert decision.remaining_daily_loss == 20.0
     assert decision.reason == "BROKER_RISK_APPROVED"
@@ -181,6 +236,19 @@ def test_snapshot_older_than_sixty_seconds_blocks():
     """A snapshot one millisecond past the limit cannot authorize entry."""
     decision = gate_for(
         verified_state(), observed_at=NOW - timedelta(seconds=60.001),
+    ).evaluate(target_date="2026-08-30")
+    assert decision.reason == "BROKER_RISK_STALE"
+
+
+def test_snapshot_age_override_cannot_exceed_sixty_seconds():
+    """A test override may tighten freshness, never authorize older broker truth."""
+    reconciler = RecordingReconciler(verified_result(
+        verified_state(), observed_at=NOW - timedelta(seconds=61),
+    ))
+    decision = WebullBrokerDailyLossGate(
+        reconciler=reconciler,
+        clock=lambda: NOW,
+        max_snapshot_age_seconds=120,
     ).evaluate(target_date="2026-08-30")
     assert decision.reason == "BROKER_RISK_STALE"
 
@@ -265,8 +333,8 @@ def test_reconciliation_exception_blocks():
 @pytest.mark.parametrize(
     "state",
     [
-        verified_state(matches=(realized_match(pnl=float("nan")),)),
-        verified_state(trades=(open_trade(float("inf")),)),
+        malformed_realized_match_state(gross_realized_pnl=float("nan")),
+        malformed_trade_state(gross_unrealized_pnl=float("inf")),
     ],
 )
 def test_non_finite_pnl_blocks(state):
@@ -276,12 +344,15 @@ def test_non_finite_pnl_blocks(state):
 
 
 @pytest.mark.parametrize(
-    "trade",
-    [open_trade(None), open_trade(-1, market_price=None)],
+    "state",
+    [
+        malformed_trade_state(gross_unrealized_pnl=None),
+        malformed_trade_state(market_price=None),
+    ],
 )
-def test_open_trade_without_complete_mark_blocks(trade):
+def test_open_trade_without_complete_mark_blocks(state):
     """An open position without price or P&L cannot be treated as flat."""
-    decision = gate_for(verified_state(trades=(trade,))).evaluate(
+    decision = gate_for(state).evaluate(
         target_date="2026-08-30",
     )
     assert decision.reason == "BROKER_RISK_UNREALIZED_PNL_MISSING"
