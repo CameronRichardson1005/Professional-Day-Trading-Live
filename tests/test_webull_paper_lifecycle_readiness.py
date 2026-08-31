@@ -7,6 +7,7 @@ from trading_bot.config import (
     WEBULL_TRADING_KILL_SWITCH,
 )
 from trading_bot.webull_approval import WebullApprovalQueue
+from trading_bot.webull_broker_risk import WebullBrokerRiskDecision
 from trading_bot.webull_paper_lifecycle import (
     CompletedBar,
     WebullPaperLifecycleTracker,
@@ -36,6 +37,25 @@ class LocalAccountSnapshot:
             position_exposure=0.00,
             open_buy_order_exposure=0.00,
             data_is_current=True,
+        )
+
+
+class LocalBrokerRiskGate:
+    def __init__(self, *, submitted_at):
+        self.submitted_at = submitted_at
+
+    def evaluate(self, *, target_date):
+        return WebullBrokerRiskDecision(
+            allowed=True,
+            reason="BROKER_RISK_APPROVED",
+            trading_date=target_date,
+            verified_at=self.submitted_at,
+            generation=1,
+            daily_realized_pnl=0.0,
+            current_unrealized_pnl=0.0,
+            marked_pnl=0.0,
+            max_daily_loss=50.0,
+            remaining_daily_loss=50.0,
         )
 
 
@@ -77,6 +97,9 @@ def test_local_paper_lifecycle_is_restart_safe_redacted_and_safe(
 
     service = WebullPaperOrderService(
         approval_queue=queue,
+        broker_risk_gate=LocalBrokerRiskGate(
+            submitted_at=submitted_at,
+        ),
         preview_store=preview_store,
         snapshot_client=LocalAccountSnapshot(),
         paper_order_store=WebullPaperOrderStore(paper_path),
