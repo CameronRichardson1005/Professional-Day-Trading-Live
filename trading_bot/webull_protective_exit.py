@@ -6,7 +6,7 @@ import math
 import os
 import stat
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fcntl import LOCK_EX, LOCK_SH, LOCK_UN, flock
 from pathlib import Path
@@ -15,6 +15,7 @@ from typing import Callable, Iterator
 from .webull_protective_exit_ownership import (
     WebullProtectiveExitOwnership,
 )
+from .webull_paper_lifecycle import CompletedBar
 from .webull_protective_exit_trigger import ProtectiveExitTrigger
 
 
@@ -128,6 +129,8 @@ class WebullProtectiveExitIntent:
     trigger_reason: str
     trigger_bar_started_at: datetime
     trigger_bar_ended_at: datetime
+    pricing_bar_started_at: datetime
+    pricing_bar_ended_at: datetime
     stop_price: float
     target_price: float
     bot_filled_quantity: float
@@ -176,6 +179,10 @@ class WebullProtectiveExitIntent:
             or not _aware(self.trigger_bar_ended_at)
             or self.trigger_bar_ended_at
             <= self.trigger_bar_started_at
+            or not _aware(self.pricing_bar_started_at)
+            or not _aware(self.pricing_bar_ended_at)
+            or self.pricing_bar_ended_at
+            <= self.pricing_bar_started_at
             or not _aware(self.ownership_observed_at)
             or not _aware(self.created_at)
         ):
@@ -294,6 +301,16 @@ class WebullProtectiveExitIntent:
         )
         object.__setattr__(
             self,
+            "pricing_bar_started_at",
+            self.pricing_bar_started_at.astimezone(UTC),
+        )
+        object.__setattr__(
+            self,
+            "pricing_bar_ended_at",
+            self.pricing_bar_ended_at.astimezone(UTC),
+        )
+        object.__setattr__(
+            self,
             "ownership_observed_at",
             self.ownership_observed_at.astimezone(UTC),
         )
@@ -401,6 +418,8 @@ def build_webull_protective_exit_intent(
         trigger_reason=trigger.reason,
         trigger_bar_started_at=trigger.bar_started_at,
         trigger_bar_ended_at=trigger.bar_ended_at,
+        pricing_bar_started_at=trigger.bar_started_at,
+        pricing_bar_ended_at=trigger.bar_ended_at,
         stop_price=trigger.stop_price,
         target_price=trigger.target_price,
         bot_filled_quantity=ownership.bot_filled_quantity,
@@ -417,6 +436,61 @@ def build_webull_protective_exit_intent(
         pnl_generation=ownership.pnl_generation,
         cumulative_filled_quantity=cumulative,
         created_at=created_at,
+    )
+
+
+def build_webull_protective_exit_residual_intent(
+    *,
+    original_intent: WebullProtectiveExitIntent,
+    ownership: WebullProtectiveExitOwnership,
+    pricing_bar: CompletedBar,
+    attempt_index: int,
+    cumulative_filled_quantity: float,
+    created_at: datetime,
+    quantity: int | None = None,
+) -> WebullProtectiveExitIntent:
+    if (
+        not isinstance(pricing_bar, CompletedBar)
+        or pricing_bar.symbol != original_intent.symbol
+        or ownership.bot_position_id
+        != original_intent.bot_position_id
+        or ownership.symbol != original_intent.symbol
+    ):
+        raise WebullProtectiveExitError(
+            "EXIT_INTENT_INVALID"
+        )
+    selected_limit = (
+        original_intent.target_price
+        if original_intent.trigger_reason == "TARGET"
+        else min(
+            original_intent.stop_price,
+            pricing_bar.open_price,
+        )
+    )
+    original_trigger = ProtectiveExitTrigger(
+        reason=original_intent.trigger_reason,
+        limit_price=selected_limit,
+        stop_price=original_intent.stop_price,
+        target_price=original_intent.target_price,
+        bar_started_at=original_intent.trigger_bar_started_at,
+        bar_ended_at=original_intent.trigger_bar_ended_at,
+    )
+    prepared = build_webull_protective_exit_intent(
+        ownership=ownership,
+        trigger=original_trigger,
+        attempt_index=attempt_index,
+        cumulative_filled_quantity=cumulative_filled_quantity,
+        created_at=created_at,
+        quantity=quantity,
+    )
+    if prepared.parent_key != original_intent.parent_key:
+        raise WebullProtectiveExitError(
+            "EXIT_IDENTITY_INVALID"
+        )
+    return replace(
+        prepared,
+        pricing_bar_started_at=pricing_bar.started_at,
+        pricing_bar_ended_at=pricing_bar.ended_at,
     )
 
 
@@ -586,6 +660,8 @@ _INTENT_FIELDS = set(WebullProtectiveExitIntent.__dataclass_fields__)
 _DATETIME_INTENT_FIELDS = {
     "trigger_bar_started_at",
     "trigger_bar_ended_at",
+    "pricing_bar_started_at",
+    "pricing_bar_ended_at",
     "ownership_observed_at",
     "created_at",
 }
@@ -1258,6 +1334,96 @@ class WebullProtectiveExitLedger:
             )
             self._write_unlocked(next_state)
             return watermark
+
+    def add_residual_attempt(
+        self,
+        intent: WebullProtectiveExitIntent,
+        *,
+        expected_generation: int,
+    ) -> WebullProtectiveExitAttemptRecord:
+        with self._lock(exclusive=True):
+            state = self._read_unlocked()
+            self._require_generation(state, expected_generation)
+            matches = [
+                (index, parent)
+                for index, parent in enumerate(state.parents)
+                if parent.parent_key == intent.parent_key
+            ]
+            if len(matches) != 1:
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_PARENT_NOT_FOUND"
+                )
+            parent_index, parent = matches[0]
+            latest = parent.attempts[-1]
+            if (
+                parent.status != "ACTIVE"
+                or latest.status != "CANCELLED"
+                or parent.bot_remaining_quantity <= 0
+                or intent.bot_position_id != parent.bot_position_id
+                or intent.symbol != parent.symbol
+                or intent.trigger_reason != parent.trigger_reason
+                or intent.trigger_bar_started_at
+                != parent.trigger_bar_started_at
+                or intent.trigger_bar_ended_at
+                != parent.trigger_bar_ended_at
+                or intent.attempt_index
+                != parent.current_attempt_index + 1
+                or abs(
+                    intent.cumulative_filled_quantity
+                    - parent.cumulative_filled_quantity
+                )
+                > 0.000001
+                or intent.quantity > parent.bot_remaining_quantity
+                or any(
+                    attempt.client_order_id
+                    == intent.client_order_id
+                    for existing_parent in state.parents
+                    for attempt in existing_parent.attempts
+                )
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_RESIDUAL_INVALID"
+                )
+            now = self._now()
+            attempt = WebullProtectiveExitAttemptRecord(
+                intent=intent,
+                status="PREPARED",
+                updated_at=now,
+            )
+            updated_parent = WebullProtectiveExitParentRecord(
+                parent_key=parent.parent_key,
+                bot_position_id=parent.bot_position_id,
+                symbol=parent.symbol,
+                trigger_reason=parent.trigger_reason,
+                trigger_bar_started_at=(
+                    parent.trigger_bar_started_at
+                ),
+                trigger_bar_ended_at=parent.trigger_bar_ended_at,
+                stop_price=parent.stop_price,
+                target_price=parent.target_price,
+                initial_bot_remaining_quantity=(
+                    parent.initial_bot_remaining_quantity
+                ),
+                cumulative_filled_quantity=(
+                    parent.cumulative_filled_quantity
+                ),
+                bot_remaining_quantity=parent.bot_remaining_quantity,
+                current_attempt_index=intent.attempt_index,
+                status="ACTIVE",
+                created_at=parent.created_at,
+                updated_at=now,
+                attempts=(*parent.attempts, attempt),
+            )
+            parents = list(state.parents)
+            parents[parent_index] = updated_parent
+            next_state = WebullProtectiveExitLedgerState(
+                version=_LEDGER_VERSION,
+                generation=state.generation + 1,
+                parents=tuple(parents),
+                watermarks=state.watermarks,
+            )
+            self._write_unlocked(next_state)
+            return attempt
 
     def transition_attempt(
         self,

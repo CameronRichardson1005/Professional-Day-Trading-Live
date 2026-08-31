@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Callable
 
@@ -15,6 +15,7 @@ from .webull_protective_exit import (
     WebullProtectiveExitLedger,
     WebullProtectiveExitLedgerError,
     build_webull_protective_exit_intent,
+    build_webull_protective_exit_residual_intent,
 )
 from .webull_protective_exit_broker import (
     WebullProtectiveBrokerOrderState,
@@ -355,8 +356,13 @@ class WebullSandboxProtectiveExitManager:
                     ))
                     continue
             elif attempt.status in {"PREPARED", "REJECTED", "CANCELLED"}:
+                pending_codes = {
+                    "PREPARED": "EXIT_PREPARED_PENDING",
+                    "REJECTED": "EXIT_REVIEW_REQUIRED",
+                    "CANCELLED": "EXIT_RESIDUAL_PENDING",
+                }
                 outcomes.append(WebullProtectiveExitOutcome(
-                    code="EXIT_RESIDUAL_PENDING",
+                    code=pending_codes[attempt.status],
                     changed=False,
                     parent_key=parent.parent_key,
                     client_order_id=attempt.client_order_id,
@@ -438,6 +444,165 @@ class WebullSandboxProtectiveExitManager:
         )
         raise WebullProtectiveExitManagerError(code)
 
+    def _submit_prepared(
+        self,
+        *,
+        attempt: WebullProtectiveExitAttemptRecord,
+        reconciliation: WebullPnlReconciliationResult,
+        bot_position_id: str,
+        success_code: str,
+    ) -> WebullProtectiveExitOutcome:
+        intent = attempt.intent
+        fresh_snapshot = self._fresh_snapshot()
+        if self._has_open_sell(
+            fresh_snapshot,
+            symbol=intent.symbol,
+        ):
+            self._reject_pre_submit(
+                attempt,
+                "ACTIVE_SELL_ALREADY_EXISTS",
+            )
+        try:
+            fresh_ownership = self._ownership(
+                reconciliation=reconciliation,
+                bot_position_id=bot_position_id,
+                snapshot=fresh_snapshot,
+            )
+        except WebullProtectiveExitManagerError as error:
+            self._reject_pre_submit(attempt, str(error))
+        if (
+            fresh_ownership.symbol != intent.symbol
+            or fresh_ownership.safe_exit_quantity < intent.quantity
+            or fresh_ownership.bot_remaining_quantity
+            != intent.bot_remaining_quantity
+            or fresh_ownership.protected_quantity
+            != intent.protected_quantity
+            or fresh_ownership.broker_position_quantity
+            != intent.broker_position_quantity
+        ):
+            self._reject_pre_submit(
+                attempt,
+                "EXIT_POSITION_MISMATCH",
+            )
+        submitting = self.ledger.transition_attempt(
+            client_order_id=attempt.client_order_id,
+            expected_status="PREPARED",
+            resulting_status="SUBMITTING",
+        )
+        try:
+            broker_state = self.broker.place(intent)
+        except WebullProtectiveExitBrokerError as error:
+            if error.ambiguous:
+                self.ledger.transition_attempt(
+                    client_order_id=intent.client_order_id,
+                    expected_status="SUBMITTING",
+                    resulting_status="SUBMISSION_UNKNOWN",
+                    last_error="EXIT_SUBMISSION_UNKNOWN",
+                )
+                raise WebullProtectiveExitManagerError(
+                    "EXIT_SUBMISSION_UNKNOWN"
+                ) from None
+            self.ledger.transition_attempt(
+                client_order_id=intent.client_order_id,
+                expected_status="SUBMITTING",
+                resulting_status="REJECTED",
+                last_error="EXIT_SUBMISSION_REJECTED",
+            )
+            raise WebullProtectiveExitManagerError(
+                "EXIT_SUBMISSION_REJECTED"
+            ) from None
+        outcome = self._record_broker_state(
+            attempt=submitting,
+            state=broker_state,
+            reconciled=False,
+        )
+        return replace(outcome, code=success_code)
+
+    def prepare_residual(
+        self,
+        *,
+        parent_key: str,
+        reconciliation: WebullPnlReconciliationResult,
+        latest_completed_bar: CompletedBar,
+    ) -> WebullProtectiveExitOutcome:
+        self._require_armed()
+        state = self.ledger.load()
+        matches = [
+            parent
+            for parent in state.parents
+            if parent.parent_key == parent_key
+        ]
+        if len(matches) != 1:
+            raise WebullProtectiveExitManagerError(
+                "EXIT_REVIEW_REQUIRED"
+            )
+        parent = matches[0]
+        latest = parent.attempts[-1]
+        if (
+            parent.status != "ACTIVE"
+            or latest.status != "CANCELLED"
+            or parent.bot_remaining_quantity <= 0
+            or latest_completed_bar.symbol != parent.symbol
+            or latest_completed_bar.ended_at > self._now()
+        ):
+            raise WebullProtectiveExitManagerError(
+                "EXIT_REVIEW_REQUIRED"
+            )
+        snapshot = self._fresh_snapshot()
+        if self._has_open_sell(snapshot, symbol=parent.symbol):
+            raise WebullProtectiveExitManagerError(
+                "ACTIVE_SELL_ALREADY_EXISTS"
+            )
+        ownership = self._ownership(
+            reconciliation=reconciliation,
+            bot_position_id=parent.bot_position_id,
+            snapshot=snapshot,
+        )
+        if (
+            abs(
+                ownership.bot_remaining_quantity
+                - parent.bot_remaining_quantity
+            )
+            > 0.000001
+        ):
+            raise WebullProtectiveExitManagerError(
+                "EXIT_POSITION_MISMATCH"
+            )
+        quantity = math.floor(min(
+            parent.bot_remaining_quantity,
+            ownership.safe_exit_quantity,
+        ))
+        if quantity <= 0:
+            raise WebullProtectiveExitManagerError(
+                "EXIT_POSITION_MISMATCH"
+            )
+        intent = build_webull_protective_exit_residual_intent(
+            original_intent=parent.attempts[0].intent,
+            ownership=ownership,
+            pricing_bar=latest_completed_bar,
+            attempt_index=parent.current_attempt_index + 1,
+            cumulative_filled_quantity=(
+                parent.cumulative_filled_quantity
+            ),
+            quantity=quantity,
+            created_at=self._now(),
+        )
+        try:
+            attempt = self.ledger.add_residual_attempt(
+                intent,
+                expected_generation=state.generation,
+            )
+        except WebullProtectiveExitLedgerError as error:
+            raise WebullProtectiveExitManagerError(
+                str(error)
+            ) from None
+        return self._submit_prepared(
+            attempt=attempt,
+            reconciliation=reconciliation,
+            bot_position_id=parent.bot_position_id,
+            success_code="EXIT_RESIDUAL_SUBMITTED",
+        )
+
     def process(
         self,
         *,
@@ -449,8 +614,46 @@ class WebullSandboxProtectiveExitManager:
         reconciled = self.reconcile_all()
         if reconciled:
             for outcome in reconciled:
-                if outcome.changed:
+                if (
+                    outcome.changed
+                    and outcome.attempt_status != "CANCELLED"
+                ):
                     return outcome
+            refreshed = self.ledger.load()
+            cancelled_parent = next(
+                (
+                    parent
+                    for parent in refreshed.parents
+                    if parent.status == "ACTIVE"
+                    and parent.attempts[-1].status == "CANCELLED"
+                    and parent.bot_remaining_quantity > 0
+                ),
+                None,
+            )
+            if cancelled_parent is not None:
+                return self.prepare_residual(
+                    parent_key=cancelled_parent.parent_key,
+                    reconciliation=reconciliation,
+                    latest_completed_bar=completed_bar,
+                )
+            prepared_parent = next(
+                (
+                    parent
+                    for parent in refreshed.parents
+                    if parent.status == "ACTIVE"
+                    and parent.attempts[-1].status == "PREPARED"
+                ),
+                None,
+            )
+            if prepared_parent is not None:
+                return self._submit_prepared(
+                    attempt=prepared_parent.attempts[-1],
+                    reconciliation=reconciliation,
+                    bot_position_id=(
+                        prepared_parent.bot_position_id
+                    ),
+                    success_code="EXIT_SUBMITTED",
+                )
             return reconciled[0]
         snapshot = self._fresh_snapshot()
         selected_id = str(bot_position_id).strip()
@@ -519,63 +722,9 @@ class WebullSandboxProtectiveExitManager:
             raise WebullProtectiveExitManagerError(
                 str(error)
             ) from None
-        fresh_snapshot = self._fresh_snapshot()
-        if self._has_open_sell(
-            fresh_snapshot,
-            symbol=ownership.symbol,
-        ):
-            self._reject_pre_submit(
-                attempt,
-                "ACTIVE_SELL_ALREADY_EXISTS",
-            )
-        fresh_ownership = self._ownership(
+        return self._submit_prepared(
+            attempt=attempt,
             reconciliation=reconciliation,
             bot_position_id=selected_id,
-            snapshot=fresh_snapshot,
-        )
-        if (
-            fresh_ownership.symbol != ownership.symbol
-            or fresh_ownership.safe_exit_quantity < intent.quantity
-            or fresh_ownership.bot_remaining_quantity
-            != ownership.bot_remaining_quantity
-            or fresh_ownership.protected_quantity
-            != ownership.protected_quantity
-            or fresh_ownership.broker_position_quantity
-            != ownership.broker_position_quantity
-        ):
-            self._reject_pre_submit(
-                attempt,
-                "EXIT_POSITION_MISMATCH",
-            )
-        submitting = self.ledger.transition_attempt(
-            client_order_id=attempt.client_order_id,
-            expected_status="PREPARED",
-            resulting_status="SUBMITTING",
-        )
-        try:
-            broker_state = self.broker.place(intent)
-        except WebullProtectiveExitBrokerError as error:
-            if error.ambiguous:
-                self.ledger.transition_attempt(
-                    client_order_id=intent.client_order_id,
-                    expected_status="SUBMITTING",
-                    resulting_status="SUBMISSION_UNKNOWN",
-                    last_error="EXIT_SUBMISSION_UNKNOWN",
-                )
-                raise WebullProtectiveExitManagerError(
-                    "EXIT_SUBMISSION_UNKNOWN"
-                ) from None
-            self.ledger.transition_attempt(
-                client_order_id=intent.client_order_id,
-                expected_status="SUBMITTING",
-                resulting_status="REJECTED",
-                last_error="EXIT_SUBMISSION_REJECTED",
-            )
-            raise WebullProtectiveExitManagerError(
-                "EXIT_SUBMISSION_REJECTED"
-            ) from None
-        return self._record_broker_state(
-            attempt=submitting,
-            state=broker_state,
-            reconciled=False,
+            success_code="EXIT_SUBMITTED",
         )
