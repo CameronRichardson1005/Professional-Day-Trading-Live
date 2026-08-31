@@ -1,9 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
+import stat
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fcntl import LOCK_EX, LOCK_SH, LOCK_UN, flock
+from pathlib import Path
+from typing import Callable, Iterator
 
 from .webull_protective_exit_ownership import (
     WebullProtectiveExitOwnership,
@@ -411,3 +418,1000 @@ def build_webull_protective_exit_intent(
         cumulative_filled_quantity=cumulative,
         created_at=created_at,
     )
+
+
+class WebullProtectiveExitLedgerError(
+    WebullProtectiveExitError
+):
+    """A stable durable-ledger failure."""
+
+
+class WebullProtectiveExitLedgerConflictError(
+    WebullProtectiveExitLedgerError
+):
+    """A compare-and-swap generation conflict."""
+
+
+ACTIVE_ATTEMPT_STATUSES = frozenset({
+    "PREPARED",
+    "SUBMITTING",
+    "SUBMITTED",
+    "PARTIALLY_FILLED",
+    "CANCEL_PENDING",
+    "SUBMISSION_UNKNOWN",
+    "BROKER_STATE_UNKNOWN",
+    "POSITION_STATE_UNKNOWN",
+    "REVIEW_REQUIRED",
+})
+TERMINAL_ATTEMPT_STATUSES = frozenset({
+    "FILLED",
+    "CANCELLED",
+    "REJECTED",
+})
+ATTEMPT_STATUSES = (
+    ACTIVE_ATTEMPT_STATUSES | TERMINAL_ATTEMPT_STATUSES
+)
+LEGAL_ATTEMPT_TRANSITIONS = {
+    "PREPARED": frozenset({
+        "SUBMITTING",
+        "REJECTED",
+        "REVIEW_REQUIRED",
+    }),
+    "SUBMITTING": frozenset({
+        "SUBMITTED",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "REJECTED",
+        "SUBMISSION_UNKNOWN",
+        "BROKER_STATE_UNKNOWN",
+    }),
+    "SUBMITTED": frozenset({
+        "SUBMITTED",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "CANCEL_PENDING",
+        "CANCELLED",
+        "BROKER_STATE_UNKNOWN",
+        "POSITION_STATE_UNKNOWN",
+        "REVIEW_REQUIRED",
+    }),
+    "PARTIALLY_FILLED": frozenset({
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "CANCEL_PENDING",
+        "CANCELLED",
+        "BROKER_STATE_UNKNOWN",
+        "POSITION_STATE_UNKNOWN",
+        "REVIEW_REQUIRED",
+    }),
+    "CANCEL_PENDING": frozenset({
+        "CANCEL_PENDING",
+        "CANCELLED",
+        "FILLED",
+        "BROKER_STATE_UNKNOWN",
+        "REVIEW_REQUIRED",
+    }),
+    "SUBMISSION_UNKNOWN": frozenset({
+        "SUBMISSION_UNKNOWN",
+        "SUBMITTED",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "BROKER_STATE_UNKNOWN",
+        "REVIEW_REQUIRED",
+    }),
+    "BROKER_STATE_UNKNOWN": frozenset({
+        "BROKER_STATE_UNKNOWN",
+        "REVIEW_REQUIRED",
+    }),
+    "POSITION_STATE_UNKNOWN": frozenset({
+        "POSITION_STATE_UNKNOWN",
+        "REVIEW_REQUIRED",
+    }),
+    "REVIEW_REQUIRED": frozenset({"REVIEW_REQUIRED"}),
+    "FILLED": frozenset({"FILLED"}),
+    "CANCELLED": frozenset({"CANCELLED"}),
+    "REJECTED": frozenset({"REJECTED"}),
+}
+
+
+@dataclass(frozen=True)
+class WebullProtectiveExitAttemptRecord:
+    intent: WebullProtectiveExitIntent
+    status: str
+    updated_at: datetime
+    broker_order_id: str | None = None
+    broker_status: str | None = None
+    filled_quantity: float = 0.0
+    average_fill_price: float | None = None
+    last_reconciled_at: datetime | None = None
+    last_error: str | None = None
+
+    @property
+    def client_order_id(self) -> str:
+        return self.intent.client_order_id
+
+    @property
+    def attempt_index(self) -> int:
+        return self.intent.attempt_index
+
+
+@dataclass(frozen=True)
+class WebullProtectiveExitParentRecord:
+    parent_key: str
+    bot_position_id: str
+    symbol: str
+    trigger_reason: str
+    trigger_bar_started_at: datetime
+    trigger_bar_ended_at: datetime
+    stop_price: float
+    target_price: float
+    initial_bot_remaining_quantity: float
+    cumulative_filled_quantity: float
+    bot_remaining_quantity: float
+    current_attempt_index: int
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    attempts: tuple[WebullProtectiveExitAttemptRecord, ...]
+
+
+@dataclass(frozen=True)
+class WebullProtectiveExitWatermark:
+    bot_position_id: str
+    symbol: str
+    last_evaluated_bar_end: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class WebullProtectiveExitLedgerState:
+    version: int
+    generation: int
+    parents: tuple[WebullProtectiveExitParentRecord, ...]
+    watermarks: tuple[WebullProtectiveExitWatermark, ...]
+
+
+_LEDGER_VERSION = 1
+_TOP_FIELDS = {"version", "generation", "parents", "watermarks"}
+_PARENT_FIELDS = set(
+    WebullProtectiveExitParentRecord.__dataclass_fields__
+)
+_ATTEMPT_FIELDS = set(
+    WebullProtectiveExitAttemptRecord.__dataclass_fields__
+)
+_WATERMARK_FIELDS = set(
+    WebullProtectiveExitWatermark.__dataclass_fields__
+)
+_INTENT_FIELDS = set(WebullProtectiveExitIntent.__dataclass_fields__)
+_DATETIME_INTENT_FIELDS = {
+    "trigger_bar_started_at",
+    "trigger_bar_ended_at",
+    "ownership_observed_at",
+    "created_at",
+}
+_REVIEW_ATTEMPT_STATUSES = {
+    "BROKER_STATE_UNKNOWN",
+    "POSITION_STATE_UNKNOWN",
+    "REVIEW_REQUIRED",
+}
+
+
+def _datetime_text(value: datetime) -> str:
+    if not _aware(value):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    return value.astimezone(UTC).isoformat()
+
+
+def _parse_datetime(value: object) -> datetime:
+    if not isinstance(value, str):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        ) from None
+    if not _aware(parsed):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    return parsed.astimezone(UTC)
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    return value.strip()
+
+
+def _optional_datetime(value: object) -> datetime | None:
+    return None if value is None else _parse_datetime(value)
+
+
+def _intent_to_data(
+    intent: WebullProtectiveExitIntent,
+) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for name in _INTENT_FIELDS:
+        value = getattr(intent, name)
+        result[name] = (
+            _datetime_text(value)
+            if name in _DATETIME_INTENT_FIELDS
+            else value
+        )
+    return result
+
+
+def _intent_from_data(value: object) -> WebullProtectiveExitIntent:
+    if not isinstance(value, dict) or set(value) != _INTENT_FIELDS:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    fields = dict(value)
+    for name in _DATETIME_INTENT_FIELDS:
+        fields[name] = _parse_datetime(fields[name])
+    try:
+        return WebullProtectiveExitIntent(**fields)
+    except (TypeError, ValueError, WebullProtectiveExitError):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        ) from None
+
+
+def _attempt_to_data(
+    attempt: WebullProtectiveExitAttemptRecord,
+) -> dict[str, object]:
+    return {
+        "intent": _intent_to_data(attempt.intent),
+        "status": attempt.status,
+        "updated_at": _datetime_text(attempt.updated_at),
+        "broker_order_id": attempt.broker_order_id,
+        "broker_status": attempt.broker_status,
+        "filled_quantity": attempt.filled_quantity,
+        "average_fill_price": attempt.average_fill_price,
+        "last_reconciled_at": (
+            None
+            if attempt.last_reconciled_at is None
+            else _datetime_text(attempt.last_reconciled_at)
+        ),
+        "last_error": attempt.last_error,
+    }
+
+
+def _validate_attempt(
+    attempt: WebullProtectiveExitAttemptRecord,
+) -> None:
+    if attempt.status not in ATTEMPT_STATUSES or not _aware(
+        attempt.updated_at
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    try:
+        filled = _finite(attempt.filled_quantity)
+        average = (
+            None
+            if attempt.average_fill_price is None
+            else _finite(attempt.average_fill_price)
+        )
+    except (TypeError, ValueError):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        ) from None
+    if (
+        filled < 0
+        or filled > attempt.intent.quantity
+        or (average is not None and average <= 0)
+        or (
+            attempt.last_reconciled_at is not None
+            and not _aware(attempt.last_reconciled_at)
+        )
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    _optional_text(attempt.broker_order_id)
+    _optional_text(attempt.broker_status)
+    _optional_text(attempt.last_error)
+
+
+def _attempt_from_data(
+    value: object,
+) -> WebullProtectiveExitAttemptRecord:
+    if not isinstance(value, dict) or set(value) != _ATTEMPT_FIELDS:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    try:
+        attempt = WebullProtectiveExitAttemptRecord(
+            intent=_intent_from_data(value["intent"]),
+            status=str(value["status"]),
+            updated_at=_parse_datetime(value["updated_at"]),
+            broker_order_id=_optional_text(
+                value["broker_order_id"]
+            ),
+            broker_status=_optional_text(value["broker_status"]),
+            filled_quantity=_finite(value["filled_quantity"]),
+            average_fill_price=(
+                None
+                if value["average_fill_price"] is None
+                else _finite(value["average_fill_price"])
+            ),
+            last_reconciled_at=_optional_datetime(
+                value["last_reconciled_at"]
+            ),
+            last_error=_optional_text(value["last_error"]),
+        )
+    except (TypeError, ValueError):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        ) from None
+    _validate_attempt(attempt)
+    return attempt
+
+
+def _parent_to_data(
+    parent: WebullProtectiveExitParentRecord,
+) -> dict[str, object]:
+    return {
+        "parent_key": parent.parent_key,
+        "bot_position_id": parent.bot_position_id,
+        "symbol": parent.symbol,
+        "trigger_reason": parent.trigger_reason,
+        "trigger_bar_started_at": _datetime_text(
+            parent.trigger_bar_started_at
+        ),
+        "trigger_bar_ended_at": _datetime_text(
+            parent.trigger_bar_ended_at
+        ),
+        "stop_price": parent.stop_price,
+        "target_price": parent.target_price,
+        "initial_bot_remaining_quantity": (
+            parent.initial_bot_remaining_quantity
+        ),
+        "cumulative_filled_quantity": (
+            parent.cumulative_filled_quantity
+        ),
+        "bot_remaining_quantity": parent.bot_remaining_quantity,
+        "current_attempt_index": parent.current_attempt_index,
+        "status": parent.status,
+        "created_at": _datetime_text(parent.created_at),
+        "updated_at": _datetime_text(parent.updated_at),
+        "attempts": [
+            _attempt_to_data(attempt)
+            for attempt in parent.attempts
+        ],
+    }
+
+
+def _validate_parent(
+    parent: WebullProtectiveExitParentRecord,
+) -> None:
+    if (
+        not parent.attempts
+        or parent.status not in {"ACTIVE", "CLOSED", "REVIEW_REQUIRED"}
+        or not _aware(parent.trigger_bar_started_at)
+        or not _aware(parent.trigger_bar_ended_at)
+        or not _aware(parent.created_at)
+        or not _aware(parent.updated_at)
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    indexes = [attempt.attempt_index for attempt in parent.attempts]
+    if (
+        indexes != list(range(len(indexes)))
+        or parent.current_attempt_index != indexes[-1]
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    first = parent.attempts[0].intent
+    if (
+        parent.parent_key != first.parent_key
+        or parent.bot_position_id != first.bot_position_id
+        or parent.symbol != first.symbol
+        or parent.trigger_reason != first.trigger_reason
+        or parent.trigger_bar_started_at
+        != first.trigger_bar_started_at
+        or parent.trigger_bar_ended_at != first.trigger_bar_ended_at
+        or parent.stop_price != first.stop_price
+        or parent.target_price != first.target_price
+        or any(
+            attempt.intent.parent_key != parent.parent_key
+            or attempt.intent.bot_position_id != parent.bot_position_id
+            or attempt.intent.symbol != parent.symbol
+            for attempt in parent.attempts
+        )
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    for attempt in parent.attempts:
+        _validate_attempt(attempt)
+    cumulative = round(sum(
+        attempt.filled_quantity for attempt in parent.attempts
+    ), 6)
+    expected_remaining = round(max(
+        parent.initial_bot_remaining_quantity - cumulative,
+        0.0,
+    ), 6)
+    if (
+        abs(parent.cumulative_filled_quantity - cumulative) > 0.000001
+        or abs(parent.bot_remaining_quantity - expected_remaining)
+        > 0.000001
+        or (parent.status == "CLOSED") != (expected_remaining == 0)
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+
+
+def _parent_from_data(
+    value: object,
+) -> WebullProtectiveExitParentRecord:
+    if not isinstance(value, dict) or set(value) != _PARENT_FIELDS:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    try:
+        parent = WebullProtectiveExitParentRecord(
+            parent_key=str(value["parent_key"]),
+            bot_position_id=str(value["bot_position_id"]),
+            symbol=str(value["symbol"]),
+            trigger_reason=str(value["trigger_reason"]),
+            trigger_bar_started_at=_parse_datetime(
+                value["trigger_bar_started_at"]
+            ),
+            trigger_bar_ended_at=_parse_datetime(
+                value["trigger_bar_ended_at"]
+            ),
+            stop_price=_finite(value["stop_price"]),
+            target_price=_finite(value["target_price"]),
+            initial_bot_remaining_quantity=_finite(
+                value["initial_bot_remaining_quantity"]
+            ),
+            cumulative_filled_quantity=_finite(
+                value["cumulative_filled_quantity"]
+            ),
+            bot_remaining_quantity=_finite(
+                value["bot_remaining_quantity"]
+            ),
+            current_attempt_index=int(
+                value["current_attempt_index"]
+            ),
+            status=str(value["status"]),
+            created_at=_parse_datetime(value["created_at"]),
+            updated_at=_parse_datetime(value["updated_at"]),
+            attempts=tuple(
+                _attempt_from_data(item)
+                for item in value["attempts"]
+            ),
+        )
+    except (KeyError, TypeError, ValueError):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        ) from None
+    _validate_parent(parent)
+    return parent
+
+
+def _watermark_to_data(
+    watermark: WebullProtectiveExitWatermark,
+) -> dict[str, object]:
+    return {
+        "bot_position_id": watermark.bot_position_id,
+        "symbol": watermark.symbol,
+        "last_evaluated_bar_end": _datetime_text(
+            watermark.last_evaluated_bar_end
+        ),
+        "updated_at": _datetime_text(watermark.updated_at),
+    }
+
+
+def _watermark_from_data(
+    value: object,
+) -> WebullProtectiveExitWatermark:
+    if not isinstance(value, dict) or set(value) != _WATERMARK_FIELDS:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    watermark = WebullProtectiveExitWatermark(
+        bot_position_id=str(value["bot_position_id"]).strip(),
+        symbol=str(value["symbol"]).strip().upper(),
+        last_evaluated_bar_end=_parse_datetime(
+            value["last_evaluated_bar_end"]
+        ),
+        updated_at=_parse_datetime(value["updated_at"]),
+    )
+    if not watermark.bot_position_id or not watermark.symbol:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    return watermark
+
+
+def _validate_state(
+    state: WebullProtectiveExitLedgerState,
+) -> None:
+    if (
+        state.version != _LEDGER_VERSION
+        or isinstance(state.generation, bool)
+        or not isinstance(state.generation, int)
+        or state.generation < 0
+    ):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    parent_keys: set[str] = set()
+    client_ids: set[str] = set()
+    active_symbols: set[str] = set()
+    for parent in state.parents:
+        _validate_parent(parent)
+        if parent.parent_key in parent_keys:
+            raise WebullProtectiveExitLedgerError(
+                "EXIT_LEDGER_CORRUPT"
+            )
+        parent_keys.add(parent.parent_key)
+        if parent.status != "CLOSED":
+            if parent.symbol in active_symbols:
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_LEDGER_CORRUPT"
+                )
+            active_symbols.add(parent.symbol)
+        for attempt in parent.attempts:
+            if attempt.client_order_id in client_ids:
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_LEDGER_CORRUPT"
+                )
+            client_ids.add(attempt.client_order_id)
+    watermark_keys: set[str] = set()
+    for watermark in state.watermarks:
+        key = watermark.bot_position_id
+        if key in watermark_keys:
+            raise WebullProtectiveExitLedgerError(
+                "EXIT_LEDGER_CORRUPT"
+            )
+        watermark_keys.add(key)
+
+
+def _state_to_data(
+    state: WebullProtectiveExitLedgerState,
+) -> dict[str, object]:
+    _validate_state(state)
+    return {
+        "version": state.version,
+        "generation": state.generation,
+        "parents": [
+            _parent_to_data(parent) for parent in state.parents
+        ],
+        "watermarks": [
+            _watermark_to_data(watermark)
+            for watermark in state.watermarks
+        ],
+    }
+
+
+def _state_from_data(value: object) -> WebullProtectiveExitLedgerState:
+    if not isinstance(value, dict) or set(value) != _TOP_FIELDS:
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        )
+    try:
+        state = WebullProtectiveExitLedgerState(
+            version=value["version"],
+            generation=value["generation"],
+            parents=tuple(
+                _parent_from_data(item)
+                for item in value["parents"]
+            ),
+            watermarks=tuple(
+                _watermark_from_data(item)
+                for item in value["watermarks"]
+            ),
+        )
+    except (KeyError, TypeError):
+        raise WebullProtectiveExitLedgerError(
+            "EXIT_LEDGER_CORRUPT"
+        ) from None
+    _validate_state(state)
+    return state
+
+
+class WebullProtectiveExitLedger:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self.lock_path = self.path.with_name(
+            self.path.name + ".lock"
+        )
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    def _now(self) -> datetime:
+        value = self._clock()
+        if not _aware(value):
+            raise WebullProtectiveExitLedgerError(
+                "EXIT_LEDGER_CLOCK_INVALID"
+            )
+        return value.astimezone(UTC)
+
+    @contextmanager
+    def _lock(self, *, exclusive: bool) -> Iterator[None]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(
+            self.lock_path,
+            os.O_CREAT | os.O_RDWR,
+            0o600,
+        )
+        os.chmod(self.lock_path, 0o600)
+        try:
+            flock(descriptor, LOCK_EX if exclusive else LOCK_SH)
+            yield
+        finally:
+            flock(descriptor, LOCK_UN)
+            os.close(descriptor)
+
+    @staticmethod
+    def _empty() -> WebullProtectiveExitLedgerState:
+        return WebullProtectiveExitLedgerState(
+            version=_LEDGER_VERSION,
+            generation=0,
+            parents=(),
+            watermarks=(),
+        )
+
+    def _read_unlocked(self) -> WebullProtectiveExitLedgerState:
+        if not self.path.exists():
+            return self._empty()
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            raise WebullProtectiveExitLedgerError(
+                "EXIT_LEDGER_CORRUPT"
+            ) from None
+        return _state_from_data(value)
+
+    def load(self) -> WebullProtectiveExitLedgerState:
+        with self._lock(exclusive=False):
+            return self._read_unlocked()
+
+    def _write_unlocked(
+        self,
+        state: WebullProtectiveExitLedgerState,
+    ) -> None:
+        data = _state_to_data(state)
+        temporary = self.path.with_name(self.path.name + ".tmp")
+        encoded = json.dumps(
+            data,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        try:
+            with temporary.open("w", encoding="utf-8") as handle:
+                os.chmod(temporary, 0o600)
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.path)
+            os.chmod(self.path, stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            raise WebullProtectiveExitLedgerError(
+                "EXIT_LEDGER_WRITE_FAILED"
+            ) from None
+
+    @staticmethod
+    def _require_generation(
+        state: WebullProtectiveExitLedgerState,
+        expected_generation: int,
+    ) -> None:
+        if state.generation != expected_generation:
+            raise WebullProtectiveExitLedgerConflictError(
+                "EXIT_LEDGER_CONFLICT"
+            )
+
+    def compare_and_swap(
+        self,
+        *,
+        expected_generation: int,
+        state: WebullProtectiveExitLedgerState,
+    ) -> WebullProtectiveExitLedgerState:
+        with self._lock(exclusive=True):
+            current = self._read_unlocked()
+            self._require_generation(current, expected_generation)
+            candidate = WebullProtectiveExitLedgerState(
+                version=_LEDGER_VERSION,
+                generation=current.generation + 1,
+                parents=state.parents,
+                watermarks=state.watermarks,
+            )
+            _validate_state(candidate)
+            self._write_unlocked(candidate)
+            return candidate
+
+    def create_parent_and_attempt(
+        self,
+        intent: WebullProtectiveExitIntent,
+        *,
+        expected_generation: int,
+    ) -> tuple[
+        WebullProtectiveExitParentRecord,
+        WebullProtectiveExitAttemptRecord,
+    ]:
+        with self._lock(exclusive=True):
+            state = self._read_unlocked()
+            self._require_generation(state, expected_generation)
+            if any(
+                parent.parent_key == intent.parent_key
+                for parent in state.parents
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "DUPLICATE_EXIT_PARENT"
+                )
+            if any(
+                parent.symbol == intent.symbol
+                and parent.status != "CLOSED"
+                for parent in state.parents
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "ACTIVE_SELL_ALREADY_EXISTS"
+                )
+            now = self._now()
+            attempt = WebullProtectiveExitAttemptRecord(
+                intent=intent,
+                status="PREPARED",
+                updated_at=now,
+            )
+            parent = WebullProtectiveExitParentRecord(
+                parent_key=intent.parent_key,
+                bot_position_id=intent.bot_position_id,
+                symbol=intent.symbol,
+                trigger_reason=intent.trigger_reason,
+                trigger_bar_started_at=(
+                    intent.trigger_bar_started_at
+                ),
+                trigger_bar_ended_at=intent.trigger_bar_ended_at,
+                stop_price=intent.stop_price,
+                target_price=intent.target_price,
+                initial_bot_remaining_quantity=(
+                    intent.bot_remaining_quantity
+                ),
+                cumulative_filled_quantity=0.0,
+                bot_remaining_quantity=(
+                    intent.bot_remaining_quantity
+                ),
+                current_attempt_index=0,
+                status="ACTIVE",
+                created_at=now,
+                updated_at=now,
+                attempts=(attempt,),
+            )
+            next_state = WebullProtectiveExitLedgerState(
+                version=_LEDGER_VERSION,
+                generation=state.generation + 1,
+                parents=(*state.parents, parent),
+                watermarks=state.watermarks,
+            )
+            self._write_unlocked(next_state)
+            return parent, attempt
+
+    def record_no_exit_bar(
+        self,
+        *,
+        bot_position_id: str,
+        symbol: str,
+        bar_ended_at: datetime,
+        expected_generation: int,
+    ) -> WebullProtectiveExitWatermark:
+        key = str(bot_position_id).strip()
+        ticker = str(symbol).strip().upper()
+        if not key or not ticker or not _aware(bar_ended_at):
+            raise WebullProtectiveExitLedgerError(
+                "EXIT_LEDGER_CORRUPT"
+            )
+        with self._lock(exclusive=True):
+            state = self._read_unlocked()
+            self._require_generation(state, expected_generation)
+            existing = next(
+                (
+                    item
+                    for item in state.watermarks
+                    if item.bot_position_id == key
+                ),
+                None,
+            )
+            ended_at = bar_ended_at.astimezone(UTC)
+            if (
+                existing is not None
+                and ended_at <= existing.last_evaluated_bar_end
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_BAR_ALREADY_APPLIED"
+                )
+            watermark = WebullProtectiveExitWatermark(
+                bot_position_id=key,
+                symbol=ticker,
+                last_evaluated_bar_end=ended_at,
+                updated_at=self._now(),
+            )
+            watermarks = tuple(
+                item
+                for item in state.watermarks
+                if item.bot_position_id != key
+            ) + (watermark,)
+            next_state = WebullProtectiveExitLedgerState(
+                version=_LEDGER_VERSION,
+                generation=state.generation + 1,
+                parents=state.parents,
+                watermarks=watermarks,
+            )
+            self._write_unlocked(next_state)
+            return watermark
+
+    def transition_attempt(
+        self,
+        *,
+        client_order_id: str,
+        expected_status: str,
+        resulting_status: str,
+        broker_order_id: str | None = None,
+        broker_status: str | None = None,
+        filled_quantity: float | None = None,
+        average_fill_price: float | None = None,
+        last_reconciled_at: datetime | None = None,
+        last_error: str | None = None,
+    ) -> WebullProtectiveExitAttemptRecord:
+        key = str(client_order_id).strip()
+        with self._lock(exclusive=True):
+            state = self._read_unlocked()
+            found_parent_index = -1
+            found_attempt_index = -1
+            for parent_index, parent in enumerate(state.parents):
+                for attempt_index, attempt in enumerate(parent.attempts):
+                    if attempt.client_order_id == key:
+                        found_parent_index = parent_index
+                        found_attempt_index = attempt_index
+            if found_parent_index < 0:
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_ATTEMPT_NOT_FOUND"
+                )
+            parent = state.parents[found_parent_index]
+            attempt = parent.attempts[found_attempt_index]
+            if attempt.status != expected_status:
+                raise WebullProtectiveExitLedgerConflictError(
+                    "EXIT_LEDGER_CONFLICT"
+                )
+            if resulting_status not in LEGAL_ATTEMPT_TRANSITIONS.get(
+                attempt.status,
+                frozenset(),
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_ATTEMPT_TRANSITION_INVALID"
+                )
+            next_broker_id = (
+                attempt.broker_order_id
+                if broker_order_id is None
+                else str(broker_order_id).strip()
+            )
+            if (
+                attempt.broker_order_id is not None
+                and broker_order_id is not None
+                and next_broker_id != attempt.broker_order_id
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_BROKER_IDENTITY_CHANGED"
+                )
+            try:
+                next_filled = (
+                    attempt.filled_quantity
+                    if filled_quantity is None
+                    else _finite(filled_quantity)
+                )
+            except (TypeError, ValueError):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_FILLED_QUANTITY_INVALID"
+                ) from None
+            if (
+                next_filled < attempt.filled_quantity
+                or next_filled > attempt.intent.quantity
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_FILLED_QUANTITY_INVALID"
+                )
+            try:
+                next_average = (
+                    attempt.average_fill_price
+                    if average_fill_price is None
+                    else _finite(average_fill_price)
+                )
+            except (TypeError, ValueError):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_LEDGER_CORRUPT"
+                ) from None
+            now = self._now()
+            updated_attempt = WebullProtectiveExitAttemptRecord(
+                intent=attempt.intent,
+                status=resulting_status,
+                updated_at=now,
+                broker_order_id=(next_broker_id or None),
+                broker_status=(
+                    attempt.broker_status
+                    if broker_status is None
+                    else str(broker_status).strip() or None
+                ),
+                filled_quantity=round(next_filled, 6),
+                average_fill_price=(
+                    None
+                    if next_average is None
+                    else round(next_average, 6)
+                ),
+                last_reconciled_at=(
+                    attempt.last_reconciled_at
+                    if last_reconciled_at is None
+                    else last_reconciled_at.astimezone(UTC)
+                ),
+                last_error=(
+                    attempt.last_error
+                    if last_error is None
+                    else str(last_error).strip() or None
+                ),
+            )
+            _validate_attempt(updated_attempt)
+            attempts = list(parent.attempts)
+            attempts[found_attempt_index] = updated_attempt
+            cumulative = round(sum(
+                item.filled_quantity for item in attempts
+            ), 6)
+            remaining = round(max(
+                parent.initial_bot_remaining_quantity - cumulative,
+                0.0,
+            ), 6)
+            if remaining == 0:
+                parent_status = "CLOSED"
+            elif resulting_status in _REVIEW_ATTEMPT_STATUSES:
+                parent_status = "REVIEW_REQUIRED"
+            else:
+                parent_status = "ACTIVE"
+            updated_parent = WebullProtectiveExitParentRecord(
+                parent_key=parent.parent_key,
+                bot_position_id=parent.bot_position_id,
+                symbol=parent.symbol,
+                trigger_reason=parent.trigger_reason,
+                trigger_bar_started_at=(
+                    parent.trigger_bar_started_at
+                ),
+                trigger_bar_ended_at=parent.trigger_bar_ended_at,
+                stop_price=parent.stop_price,
+                target_price=parent.target_price,
+                initial_bot_remaining_quantity=(
+                    parent.initial_bot_remaining_quantity
+                ),
+                cumulative_filled_quantity=cumulative,
+                bot_remaining_quantity=remaining,
+                current_attempt_index=parent.current_attempt_index,
+                status=parent_status,
+                created_at=parent.created_at,
+                updated_at=now,
+                attempts=tuple(attempts),
+            )
+            parents = list(state.parents)
+            parents[found_parent_index] = updated_parent
+            next_state = WebullProtectiveExitLedgerState(
+                version=_LEDGER_VERSION,
+                generation=state.generation + 1,
+                parents=tuple(parents),
+                watermarks=state.watermarks,
+            )
+            self._write_unlocked(next_state)
+            return updated_attempt
