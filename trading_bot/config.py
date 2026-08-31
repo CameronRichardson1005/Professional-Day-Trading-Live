@@ -242,6 +242,128 @@ for personal_holding_symbol in (
             "an invalid symbol."
         )
 
+WEBULL_PERSONAL_HOLDING_QUANTITIES: dict[str, float] = {}
+
+for personal_holding_item in os.getenv(
+    "WEBULL_PERSONAL_HOLDING_QUANTITIES",
+    "",
+).split(","):
+    if not personal_holding_item.strip():
+        continue
+
+    personal_holding_parts = personal_holding_item.split(":")
+
+    if len(personal_holding_parts) != 2:
+        raise RuntimeError(
+            "WEBULL_PERSONAL_HOLDING_QUANTITIES must use "
+            "SYMBOL:QUANTITY entries."
+        )
+
+    personal_holding_symbol = (
+        personal_holding_parts[0].strip().upper()
+    )
+    personal_holding_quantity_text = (
+        personal_holding_parts[1].strip()
+    )
+
+    if (
+        not personal_holding_symbol
+        or re.fullmatch(
+            r"[A-Z0-9.-]+",
+            personal_holding_symbol,
+        )
+        is None
+        or personal_holding_symbol
+        in WEBULL_PERSONAL_HOLDING_QUANTITIES
+    ):
+        raise RuntimeError(
+            "WEBULL_PERSONAL_HOLDING_QUANTITIES contains "
+            "an invalid or duplicate symbol."
+        )
+
+    try:
+        personal_holding_quantity = float(
+            personal_holding_quantity_text
+        )
+    except ValueError as error:
+        raise RuntimeError(
+            "WEBULL_PERSONAL_HOLDING_QUANTITIES contains "
+            "an invalid quantity."
+        ) from error
+
+    if (
+        not isfinite(personal_holding_quantity)
+        or personal_holding_quantity < 0
+    ):
+        raise RuntimeError(
+            "WEBULL_PERSONAL_HOLDING_QUANTITIES contains "
+            "an invalid quantity."
+        )
+
+    WEBULL_PERSONAL_HOLDING_QUANTITIES[
+        personal_holding_symbol
+    ] = personal_holding_quantity
+
+
+# Protective exits remain an explicit, unscheduled sandbox-readiness
+# capability. This arm never enables the live Webull order boundary.
+WEBULL_SANDBOX_EXIT_MANAGEMENT_ENABLED = (
+    os.getenv(
+        "WEBULL_SANDBOX_EXIT_MANAGEMENT_ENABLED",
+        "false",
+    ).strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+
+try:
+    WEBULL_PROTECTIVE_EXIT_MAX_SNAPSHOT_AGE_SECONDS = int(
+        os.getenv(
+            "WEBULL_PROTECTIVE_EXIT_MAX_SNAPSHOT_AGE_SECONDS",
+            "60",
+        )
+    )
+except ValueError as error:
+    raise RuntimeError(
+        "WEBULL_PROTECTIVE_EXIT_MAX_SNAPSHOT_AGE_SECONDS "
+        "must be an integer."
+    ) from error
+
+if WEBULL_PROTECTIVE_EXIT_MAX_SNAPSHOT_AGE_SECONDS <= 0:
+    raise RuntimeError(
+        "WEBULL_PROTECTIVE_EXIT_MAX_SNAPSHOT_AGE_SECONDS "
+        "must be positive."
+    )
+
+_WEBULL_PROTECTIVE_EXIT_RUNTIME_ROOT = (
+    PROJECT_ROOT / "runtime"
+).resolve()
+_WEBULL_PROTECTIVE_EXIT_LEDGER_RAW = Path(
+    os.getenv(
+        "WEBULL_PROTECTIVE_EXIT_LEDGER_FILE",
+        str(
+            _WEBULL_PROTECTIVE_EXIT_RUNTIME_ROOT
+            / "webull_protective_exits.json"
+        ),
+    )
+)
+WEBULL_PROTECTIVE_EXIT_LEDGER_FILE = (
+    _WEBULL_PROTECTIVE_EXIT_LEDGER_RAW
+    if _WEBULL_PROTECTIVE_EXIT_LEDGER_RAW.is_absolute()
+    else PROJECT_ROOT / _WEBULL_PROTECTIVE_EXIT_LEDGER_RAW
+).resolve()
+
+if (
+    WEBULL_PROTECTIVE_EXIT_LEDGER_FILE
+    == _WEBULL_PROTECTIVE_EXIT_RUNTIME_ROOT
+    or not WEBULL_PROTECTIVE_EXIT_LEDGER_FILE.is_relative_to(
+        _WEBULL_PROTECTIVE_EXIT_RUNTIME_ROOT
+    )
+):
+    raise RuntimeError(
+        "WEBULL_PROTECTIVE_EXIT_LEDGER_FILE must remain "
+        "under the project runtime directory."
+    )
+
 WEBULL_PREVIEW_MAX_POSITION_VALUE = float(
     os.getenv(
         "WEBULL_PREVIEW_MAX_POSITION_VALUE",
