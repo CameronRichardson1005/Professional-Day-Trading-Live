@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+import trading_bot.webull_paper_order_service as paper_order_service_module
 
 from trading_bot.webull_approval import (
     WebullApprovalQueue,
@@ -212,6 +213,127 @@ def test_approved_preview_creates_paper_order(
     persisted = store.load()["paper-order-1"]
 
     assert persisted == result
+
+
+def test_progressing_clock_validates_after_fresh_broker_observation(
+    tmp_path,
+    monkeypatch,
+):
+    """A broker read completed after submission must remain valid authority."""
+    submitted_at = SERVICE_NOW
+    observed_at = submitted_at + timedelta(seconds=2)
+    validation_now = observed_at + timedelta(seconds=1)
+    events = []
+
+    service, queue, ticket, snapshot, store = (
+        build_service(tmp_path)
+    )
+    broker_risk = replace(
+        allowed_broker_risk(),
+        verified_at=observed_at,
+    )
+
+    original_load_preview = service.preview_store.load_preview
+
+    def load_preview(symbol):
+        events.append("preview.load")
+        return original_load_preview(symbol)
+
+    original_store_load = store.load
+
+    def store_load():
+        events.append("paper_store.load")
+        return original_store_load()
+
+    original_paper_risk = (
+        paper_order_service_module.evaluate_webull_paper_risk
+    )
+
+    def evaluate_paper_risk(**kwargs):
+        events.append("paper_risk.evaluate")
+        return original_paper_risk(**kwargs)
+
+    moments = iter((submitted_at, validation_now))
+
+    def service_clock():
+        moment = next(moments)
+        events.append(
+            "clock.submitted"
+            if moment == submitted_at
+            else "clock.validation"
+        )
+        return moment
+
+    def evaluate_broker_risk(*, target_date):
+        events.append("broker_risk.evaluate")
+        assert target_date == "2026-08-06"
+        return broker_risk
+
+    original_snapshot = snapshot.get_account_state
+
+    def get_account_state():
+        events.append("account_snapshot.read")
+        return original_snapshot()
+
+    original_claim = queue.claim_for_paper_submission
+
+    def claim_for_paper_submission(**kwargs):
+        events.append("approval.claim")
+        return original_claim(**kwargs)
+
+    original_store_add = store.add
+
+    def store_add(record):
+        events.append("paper_store.add")
+        return original_store_add(record)
+
+    monkeypatch.setattr(
+        service.preview_store,
+        "load_preview",
+        load_preview,
+    )
+    monkeypatch.setattr(store, "load", store_load)
+    monkeypatch.setattr(
+        paper_order_service_module,
+        "evaluate_webull_paper_risk",
+        evaluate_paper_risk,
+    )
+    service.clock = service_clock
+    service.broker_risk_gate.evaluate = evaluate_broker_risk
+    queue._clock = lambda: validation_now
+    monkeypatch.setattr(
+        snapshot,
+        "get_account_state",
+        get_account_state,
+    )
+    monkeypatch.setattr(
+        queue,
+        "claim_for_paper_submission",
+        claim_for_paper_submission,
+    )
+    monkeypatch.setattr(store, "add", store_add)
+
+    result = service.submit_paper_order(
+        symbol="OPEN",
+        approval_id=ticket.approval_id,
+        approval_token=ticket.approval_token,
+    )
+
+    assert broker_risk.verified_at == observed_at
+    assert submitted_at < observed_at <= validation_now
+    assert result.submitted_at == submitted_at
+    assert events == [
+        "preview.load",
+        "paper_store.load",
+        "clock.submitted",
+        "paper_risk.evaluate",
+        "broker_risk.evaluate",
+        "clock.validation",
+        "account_snapshot.read",
+        "approval.claim",
+        "paper_store.add",
+        "paper_store.load",
+    ]
 
 
 def test_broker_daily_loss_block_preserves_approval_and_paper_store(

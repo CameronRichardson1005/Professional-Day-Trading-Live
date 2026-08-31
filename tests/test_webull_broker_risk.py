@@ -397,6 +397,59 @@ def test_non_finite_pnl_blocks(state):
     assert decision.reason == "BROKER_RISK_NUMERIC_INVALID"
 
 
+def test_accumulated_and_derived_pnl_overflow_blocks():
+    """Finite inputs must not overflow into an authorized risk decision."""
+    realized_state = malformed_realized_match_state(
+        gross_realized_pnl=1e308,
+    )
+    realized_match = realized_state.realized_matches[0]
+    realized_overflow = replace(
+        realized_state,
+        realized_matches=(
+            realized_match,
+            replace(realized_match, match_key="overflow-realized-2"),
+        ),
+    )
+
+    unrealized_state = malformed_trade_state(
+        gross_unrealized_pnl=1e308,
+    )
+    unrealized_trade = unrealized_state.trades[0]
+    unrealized_overflow = replace(
+        unrealized_state,
+        trades=(
+            unrealized_trade,
+            replace(
+                unrealized_trade,
+                trade_key="overflow-unrealized-2",
+                symbol="OVERFLOW",
+            ),
+        ),
+    )
+
+    marked_overflow = replace(
+        realized_state,
+        trades=unrealized_state.trades,
+    )
+
+    decisions = (
+        gate_for(realized_overflow).evaluate(target_date="2026-08-30"),
+        gate_for(unrealized_overflow).evaluate(target_date="2026-08-30"),
+        gate_for(marked_overflow).evaluate(target_date="2026-08-30"),
+        gate_for(
+            unrealized_state,
+            max_daily_loss=1e308,
+        ).evaluate(target_date="2026-08-30"),
+    )
+
+    assert [decision.reason for decision in decisions] == [
+        "BROKER_RISK_NUMERIC_INVALID",
+        "BROKER_RISK_NUMERIC_INVALID",
+        "BROKER_RISK_NUMERIC_INVALID",
+        "BROKER_RISK_NUMERIC_INVALID",
+    ]
+
+
 @pytest.mark.parametrize(
     "state",
     [

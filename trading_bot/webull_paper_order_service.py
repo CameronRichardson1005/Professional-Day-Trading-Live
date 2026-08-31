@@ -243,10 +243,15 @@ class WebullPaperOrderService:
                 "BROKER_RISK_RECONCILIATION_FAILED"
             ) from None
 
+        try:
+            validation_now = self.clock()
+        except Exception:
+            validation_now = None
+
         broker_risk_validation = (
             validate_webull_broker_risk_decision(
                 decision=broker_risk,
-                now=submitted_at,
+                now=validation_now,
             )
         )
 

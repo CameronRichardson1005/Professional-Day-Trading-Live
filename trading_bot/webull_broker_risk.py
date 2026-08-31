@@ -339,10 +339,35 @@ class WebullBrokerDailyLossGate:
                 reason="BROKER_RISK_NUMERIC_INVALID", target_date=target_date,
                 max_daily_loss=max_daily_loss,
             )
-        daily_realized_pnl = round(daily_realized_pnl, 2)
-        current_unrealized_pnl = round(current_unrealized_pnl, 2)
-        marked_pnl = round(daily_realized_pnl + current_unrealized_pnl, 2)
-        remaining_daily_loss = round(max(max_daily_loss + marked_pnl, 0.0), 2)
+        try:
+            daily_realized_pnl = _finite_number(
+                round(_finite_number(daily_realized_pnl), 2)
+            )
+            current_unrealized_pnl = _finite_number(
+                round(_finite_number(current_unrealized_pnl), 2)
+            )
+            marked_pnl = _finite_number(
+                round(
+                    _finite_number(
+                        daily_realized_pnl + current_unrealized_pnl
+                    ),
+                    2,
+                )
+            )
+            remaining_daily_loss = _finite_number(
+                round(
+                    max(
+                        _finite_number(max_daily_loss + marked_pnl),
+                        0.0,
+                    ),
+                    2,
+                )
+            )
+        except (TypeError, ValueError, OverflowError):
+            return self._blocked(
+                reason="BROKER_RISK_NUMERIC_INVALID", target_date=target_date,
+                max_daily_loss=max_daily_loss,
+            )
         allowed = marked_pnl > -max_daily_loss
         return WebullBrokerRiskDecision(
             allowed,
