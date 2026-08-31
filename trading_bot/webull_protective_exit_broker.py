@@ -192,6 +192,15 @@ class InMemoryWebullProtectiveExitSandboxBroker:
             raise WebullProtectiveExitBrokerError(
                 "DUPLICATE_SANDBOX_ORDER"
             )
+        if any(
+            order.symbol == intent.symbol
+            and order.side == "SELL"
+            and order.status in _OPEN_STATUSES
+            for order in self._orders.values()
+        ):
+            raise WebullProtectiveExitBrokerError(
+                "SANDBOX_ACTIVE_SELL_EXISTS"
+            )
         held = self._positions.get(intent.symbol, 0.0)
         if intent.side != "SELL" or intent.quantity > held:
             raise WebullProtectiveExitBrokerError(

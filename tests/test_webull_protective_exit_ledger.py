@@ -327,6 +327,40 @@ def test_broker_order_identity_cannot_change(tmp_path):
         )
 
 
+def test_naive_reconciliation_timestamp_is_rejected_without_write(
+    tmp_path,
+):
+    ledger = WebullProtectiveExitLedger(
+        tmp_path / "exits.json",
+        clock=lambda: NOW,
+    )
+    prepared = intent()
+    ledger.create_parent_and_attempt(
+        prepared,
+        expected_generation=0,
+    )
+    ledger.transition_attempt(
+        client_order_id=prepared.client_order_id,
+        expected_status="PREPARED",
+        resulting_status="SUBMITTING",
+    )
+    before = ledger.path.read_bytes()
+
+    with pytest.raises(
+        WebullProtectiveExitLedgerError,
+        match="^EXIT_LEDGER_CORRUPT$",
+    ):
+        ledger.transition_attempt(
+            client_order_id=prepared.client_order_id,
+            expected_status="SUBMITTING",
+            resulting_status="SUBMITTED",
+            broker_order_id="sandbox-order-1",
+            last_reconciled_at=NOW.replace(tzinfo=None),
+        )
+
+    assert ledger.path.read_bytes() == before
+
+
 def test_full_fill_closes_parent(tmp_path):
     ledger = WebullProtectiveExitLedger(
         tmp_path / "exits.json",

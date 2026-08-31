@@ -223,7 +223,10 @@ class WebullProtectiveExitIntent:
             or protected < 0
             or broker_quantity <= 0
             or cumulative < 0
-            or bot_sold + bot_remaining > bot_filled + 0.000001
+            or abs(
+                bot_sold + bot_remaining - bot_filled
+            )
+            > 0.000001
             or cumulative > bot_sold + 0.000001
             or protected > broker_quantity
             or (
@@ -538,6 +541,7 @@ LEGAL_ATTEMPT_TRANSITIONS = {
         "REJECTED",
         "SUBMISSION_UNKNOWN",
         "BROKER_STATE_UNKNOWN",
+        "POSITION_STATE_UNKNOWN",
     }),
     "SUBMITTED": frozenset({
         "SUBMITTED",
@@ -563,6 +567,7 @@ LEGAL_ATTEMPT_TRANSITIONS = {
         "CANCELLED",
         "FILLED",
         "BROKER_STATE_UNKNOWN",
+        "POSITION_STATE_UNKNOWN",
         "REVIEW_REQUIRED",
     }),
     "SUBMISSION_UNKNOWN": frozenset({
@@ -571,6 +576,7 @@ LEGAL_ATTEMPT_TRANSITIONS = {
         "PARTIALLY_FILLED",
         "FILLED",
         "BROKER_STATE_UNKNOWN",
+        "POSITION_STATE_UNKNOWN",
         "REVIEW_REQUIRED",
     }),
     "BROKER_STATE_UNKNOWN": frozenset({
@@ -1374,6 +1380,39 @@ class WebullProtectiveExitLedger:
                 )
                 > 0.000001
                 or intent.quantity > parent.bot_remaining_quantity
+                or abs(
+                    intent.bot_filled_quantity
+                    - parent.attempts[0].intent.bot_filled_quantity
+                )
+                > 0.000001
+                or abs(
+                    intent.verified_bot_sold_quantity
+                    - (
+                        parent.attempts[0].intent
+                        .verified_bot_sold_quantity
+                        + parent.cumulative_filled_quantity
+                    )
+                )
+                > 0.000001
+                or abs(
+                    intent.bot_remaining_quantity
+                    - parent.bot_remaining_quantity
+                )
+                > 0.000001
+                or abs(
+                    intent.protected_quantity
+                    - parent.attempts[0].intent.protected_quantity
+                )
+                > 0.000001
+                or abs(
+                    intent.broker_position_quantity
+                    - (
+                        parent.attempts[0].intent
+                        .broker_position_quantity
+                        - parent.cumulative_filled_quantity
+                    )
+                )
+                > 0.000001
                 or any(
                     attempt.client_order_id
                     == intent.client_order_id
@@ -1525,7 +1564,11 @@ class WebullProtectiveExitLedger:
                 last_reconciled_at=(
                     attempt.last_reconciled_at
                     if last_reconciled_at is None
-                    else last_reconciled_at.astimezone(UTC)
+                    else (
+                        last_reconciled_at.astimezone(UTC)
+                        if _aware(last_reconciled_at)
+                        else None
+                    )
                 ),
                 last_error=(
                     attempt.last_error
@@ -1533,6 +1576,13 @@ class WebullProtectiveExitLedger:
                     else str(last_error).strip() or None
                 ),
             )
+            if (
+                last_reconciled_at is not None
+                and not _aware(last_reconciled_at)
+            ):
+                raise WebullProtectiveExitLedgerError(
+                    "EXIT_LEDGER_CORRUPT"
+                )
             _validate_attempt(updated_attempt)
             attempts = list(parent.attempts)
             attempts[found_attempt_index] = updated_attempt

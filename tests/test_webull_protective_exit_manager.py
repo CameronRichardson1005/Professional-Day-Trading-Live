@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from trading_bot.webull_paper_lifecycle import CompletedBar
+from trading_bot.webull_account_parser import ParsedWebullPosition
 from trading_bot.webull_pnl_ledger import (
     WebullPnlLedgerState,
     WebullPnlTrade,
@@ -455,6 +456,135 @@ def test_broker_mismatch_requires_review(tmp_path, field_change):
 
     assert ledger.load().parents[0].attempts[0].status == (
         "BROKER_STATE_UNKNOWN"
+    )
+
+
+def test_restart_broker_mismatch_is_durably_marked_for_review(tmp_path):
+    class ReconciliationMismatchBroker(
+        InMemoryWebullProtectiveExitSandboxBroker
+    ):
+        mismatch = False
+
+        def lookup(self, client_order_id):
+            state = super().lookup(client_order_id)
+            if state is not None and self.mismatch:
+                return replace(state, side="SHORT")
+            return state
+
+    selected = ReconciliationMismatchBroker(
+        execution_mode="SANDBOX",
+        management_enabled=True,
+        clock=lambda: NOW,
+    )
+    selected.seed_position(symbol="SOUN", quantity=4)
+    value, _, ledger = manager(tmp_path, broker=selected)
+    value.process(
+        reconciliation=reconciliation(),
+        bot_position_id="buy-key-1",
+        completed_bar=TARGET_BAR,
+    )
+    selected.mismatch = True
+
+    with pytest.raises(
+        WebullProtectiveExitManagerError,
+        match="^EXIT_BROKER_MISMATCH$",
+    ):
+        value.reconcile_all()
+
+    assert ledger.load().parents[0].attempts[0].status == (
+        "BROKER_STATE_UNKNOWN"
+    )
+
+
+def test_restart_lookup_failure_is_sanitized_and_durably_unknown(
+    tmp_path,
+):
+    class LookupFailureBroker(
+        InMemoryWebullProtectiveExitSandboxBroker
+    ):
+        unavailable = False
+
+        def lookup(self, client_order_id):
+            if self.unavailable:
+                raise WebullProtectiveExitBrokerError(
+                    "sensitive broker response"
+                )
+            return super().lookup(client_order_id)
+
+    selected = LookupFailureBroker(
+        execution_mode="SANDBOX",
+        management_enabled=True,
+        clock=lambda: NOW,
+    )
+    selected.seed_position(symbol="SOUN", quantity=4)
+    value, _, ledger = manager(tmp_path, broker=selected)
+    value.process(
+        reconciliation=reconciliation(),
+        bot_position_id="buy-key-1",
+        completed_bar=TARGET_BAR,
+    )
+    selected.unavailable = True
+
+    with pytest.raises(
+        WebullProtectiveExitManagerError,
+        match="^EXIT_BROKER_MISMATCH$",
+    ):
+        value.reconcile_all()
+
+    attempt = ledger.load().parents[0].attempts[0]
+    assert attempt.status == "BROKER_STATE_UNKNOWN"
+    assert attempt.last_error == "EXIT_BROKER_MISMATCH"
+
+
+def test_restart_position_mismatch_is_durably_marked_for_review(
+    tmp_path,
+):
+    class PositionMismatchBroker(
+        InMemoryWebullProtectiveExitSandboxBroker
+    ):
+        mismatch = False
+
+        def snapshot(self):
+            snapshot = super().snapshot()
+            if not self.mismatch:
+                return snapshot
+            return replace(
+                snapshot,
+                positions=(ParsedWebullPosition(
+                    symbol="SOUN",
+                    quantity=4,
+                    market_price=1,
+                    market_value=4,
+                ),),
+            )
+
+    selected = PositionMismatchBroker(
+        execution_mode="SANDBOX",
+        management_enabled=True,
+        clock=lambda: NOW,
+    )
+    selected.seed_position(symbol="SOUN", quantity=4)
+    value, _, ledger = manager(tmp_path, broker=selected)
+    submitted = value.process(
+        reconciliation=reconciliation(),
+        bot_position_id="buy-key-1",
+        completed_bar=TARGET_BAR,
+    )
+    selected.simulate_fill(
+        client_order_id=submitted.client_order_id,
+        cumulative_filled_quantity=2,
+        average_fill_price=8,
+    )
+    selected.mismatch = True
+
+    with pytest.raises(
+        WebullProtectiveExitManagerError,
+        match="^EXIT_POSITION_MISMATCH$",
+    ):
+        value.reconcile_all()
+
+    assert ledger.load().parents[0].attempts[0].status == (
+        "POSITION_STATE_UNKNOWN"
     )
 
 

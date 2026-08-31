@@ -180,6 +180,22 @@ def test_no_exit_trigger_cannot_build_sell(ownership, stop_trigger):
         build(ownership, no_exit)
 
 
+def test_internally_inconsistent_ownership_cannot_build_intent(
+    ownership,
+    stop_trigger,
+):
+    inconsistent = replace(
+        ownership,
+        bot_filled_quantity=6.0,
+    )
+
+    with pytest.raises(
+        WebullProtectiveExitError,
+        match="^EXIT_INTENT_INVALID$",
+    ):
+        build(inconsistent, stop_trigger)
+
+
 @pytest.mark.parametrize(
     "changes",
     [

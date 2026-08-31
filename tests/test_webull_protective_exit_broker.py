@@ -21,9 +21,9 @@ from trading_bot.webull_protective_exit_trigger import (
 NOW = datetime(2026, 8, 31, 20, 0, tzinfo=UTC)
 
 
-def intent(*, quantity=4):
+def intent(*, quantity=4, bot_position_id="buy-key-1"):
     ownership = WebullProtectiveExitOwnership(
-        bot_position_id="buy-key-1",
+        bot_position_id=bot_position_id,
         symbol="SOUN",
         bot_filled_quantity=4,
         verified_bot_sold_quantity=0,
@@ -118,6 +118,23 @@ def test_duplicate_client_order_id_is_rejected():
         match="^DUPLICATE_SANDBOX_ORDER$",
     ):
         sandbox.place(prepared)
+
+
+def test_second_active_sell_for_symbol_is_rejected():
+    sandbox = broker()
+    sandbox.seed_position(symbol="SOUN", quantity=4)
+    sandbox.place(intent(quantity=1))
+
+    with pytest.raises(
+        WebullProtectiveExitBrokerError,
+        match="^SANDBOX_ACTIVE_SELL_EXISTS$",
+    ):
+        sandbox.place(intent(
+            quantity=1,
+            bot_position_id="buy-key-2",
+        ))
+
+    assert len(sandbox.snapshot().open_orders) == 1
 
 
 def test_partial_fill_reduces_position_and_remains_open():

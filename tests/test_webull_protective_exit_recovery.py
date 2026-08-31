@@ -14,6 +14,7 @@ from trading_bot.webull_pnl_reconciler import (
 from trading_bot.webull_protective_exit import (
     WebullProtectiveExitLedger,
     WebullProtectiveExitLedgerConflictError,
+    WebullProtectiveExitLedgerError,
     build_webull_protective_exit_intent,
     build_webull_protective_exit_residual_intent,
 )
@@ -500,4 +501,51 @@ def test_residual_generation_race_allows_one_writer(tmp_path):
         ).add_residual_attempt(
             residual,
             expected_generation=generation,
+        )
+
+
+def test_ledger_rejects_residual_ownership_disagreement(tmp_path):
+    broker = make_broker()
+    manager = make_manager(tmp_path, broker)
+    submitted = submit_stop(manager)
+    broker.simulate_fill(
+        client_order_id=submitted.client_order_id,
+        cumulative_filled_quantity=2,
+        average_fill_price=6.4,
+    )
+    manager.reconcile_all()
+    broker.simulate_cancel(
+        client_order_id=submitted.client_order_id
+    )
+    manager.reconcile_all()
+    parent = manager.ledger.load().parents[0]
+    inconsistent = WebullProtectiveExitOwnership(
+        bot_position_id="buy-key-1",
+        symbol="SOUN",
+        bot_filled_quantity=5,
+        verified_bot_sold_quantity=2,
+        bot_remaining_quantity=3,
+        protected_quantity=0,
+        broker_position_quantity=3,
+        safe_exit_quantity=2,
+        observed_at=NOW,
+        pnl_generation=2,
+    )
+    residual = build_webull_protective_exit_residual_intent(
+        original_intent=parent.attempts[0].intent,
+        ownership=inconsistent,
+        pricing_bar=LATER_GAP_BAR,
+        attempt_index=1,
+        cumulative_filled_quantity=2,
+        quantity=2,
+        created_at=NOW,
+    )
+
+    with pytest.raises(
+        WebullProtectiveExitLedgerError,
+        match="^EXIT_RESIDUAL_INVALID$",
+    ):
+        manager.ledger.add_residual_attempt(
+            residual,
+            expected_generation=manager.ledger.load().generation,
         )

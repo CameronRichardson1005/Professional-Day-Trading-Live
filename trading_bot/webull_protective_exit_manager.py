@@ -164,8 +164,8 @@ class WebullSandboxProtectiveExitManager:
         symbol: str,
     ) -> bool:
         return any(
-            order.symbol == symbol
-            and order.side == "SELL"
+            str(order.symbol).strip().upper() == symbol
+            and str(order.side).strip().upper() == "SELL"
             for order in snapshot.open_orders
         )
 
@@ -279,12 +279,77 @@ class WebullSandboxProtectiveExitManager:
                 "EXIT_LEDGER_CONFLICT"
             ) from None
 
+    @staticmethod
+    def _validate_position_state(
+        *,
+        attempt: WebullProtectiveExitAttemptRecord,
+        state: WebullProtectiveBrokerOrderState,
+        snapshot: WebullProtectiveBrokerSnapshot,
+    ) -> None:
+        expected = (
+            attempt.intent.broker_position_quantity
+            - float(state.filled_quantity)
+        )
+        matches = [
+            position
+            for position in snapshot.positions
+            if str(position.symbol).strip().upper()
+            == attempt.intent.symbol
+        ]
+        if expected <= 0.000001:
+            valid = not matches
+        elif len(matches) == 1:
+            try:
+                observed = float(matches[0].quantity)
+            except (TypeError, ValueError):
+                observed = math.nan
+            valid = (
+                math.isfinite(observed)
+                and observed > 0
+                and abs(observed - expected) <= 0.000001
+            )
+        else:
+            valid = False
+        if not valid:
+            raise WebullProtectiveExitManagerError(
+                "EXIT_POSITION_MISMATCH"
+            )
+
+    def _mark_position_mismatch(
+        self,
+        attempt: WebullProtectiveExitAttemptRecord,
+    ) -> None:
+        try:
+            self.ledger.transition_attempt(
+                client_order_id=attempt.client_order_id,
+                expected_status=attempt.status,
+                resulting_status="POSITION_STATE_UNKNOWN",
+                last_error="EXIT_POSITION_MISMATCH",
+            )
+        except WebullProtectiveExitLedgerError:
+            raise WebullProtectiveExitManagerError(
+                "EXIT_LEDGER_CONFLICT"
+            ) from None
+
+    def _lookup_broker_state(
+        self,
+        attempt: WebullProtectiveExitAttemptRecord,
+    ) -> WebullProtectiveBrokerOrderState | None:
+        try:
+            return self.broker.lookup(attempt.client_order_id)
+        except WebullProtectiveExitBrokerError:
+            self._mark_broker_mismatch(attempt)
+            raise WebullProtectiveExitManagerError(
+                "EXIT_BROKER_MISMATCH"
+            ) from None
+
     def _record_broker_state(
         self,
         *,
         attempt: WebullProtectiveExitAttemptRecord,
         state: WebullProtectiveBrokerOrderState,
         reconciled: bool,
+        snapshot: WebullProtectiveBrokerSnapshot | None = None,
     ) -> WebullProtectiveExitOutcome:
         try:
             self._validate_broker_state(
@@ -293,6 +358,16 @@ class WebullSandboxProtectiveExitManager:
             )
         except WebullProtectiveExitManagerError:
             self._mark_broker_mismatch(attempt)
+            raise
+        position_snapshot = snapshot or self._fresh_snapshot()
+        try:
+            self._validate_position_state(
+                attempt=attempt,
+                state=state,
+                snapshot=position_snapshot,
+            )
+        except WebullProtectiveExitManagerError:
+            self._mark_position_mismatch(attempt)
             raise
         resulting_status = _mapped_broker_status(state.status)
         try:
@@ -326,7 +401,7 @@ class WebullSandboxProtectiveExitManager:
         self,
     ) -> tuple[WebullProtectiveExitOutcome, ...]:
         self._require_armed()
-        self._fresh_snapshot()
+        snapshot = self._fresh_snapshot()
         outcomes: list[WebullProtectiveExitOutcome] = []
         state = self.ledger.load()
         for parent in state.parents:
@@ -343,9 +418,7 @@ class WebullSandboxProtectiveExitManager:
                 ))
                 continue
             if attempt.status == "SUBMISSION_UNKNOWN":
-                broker_state = self.broker.lookup(
-                    attempt.client_order_id
-                )
+                broker_state = self._lookup_broker_state(attempt)
                 if broker_state is None:
                     outcomes.append(WebullProtectiveExitOutcome(
                         code="EXIT_SUBMISSION_UNKNOWN",
@@ -370,9 +443,7 @@ class WebullSandboxProtectiveExitManager:
                 ))
                 continue
             else:
-                broker_state = self.broker.lookup(
-                    attempt.client_order_id
-                )
+                broker_state = self._lookup_broker_state(attempt)
                 if broker_state is None:
                     resulting = (
                         "SUBMISSION_UNKNOWN"
@@ -401,10 +472,23 @@ class WebullSandboxProtectiveExitManager:
                         attempt_status=resulting,
                     ))
                     continue
-            self._validate_broker_state(
-                attempt=attempt,
-                state=broker_state,
-            )
+            try:
+                self._validate_broker_state(
+                    attempt=attempt,
+                    state=broker_state,
+                )
+            except WebullProtectiveExitManagerError:
+                self._mark_broker_mismatch(attempt)
+                raise
+            try:
+                self._validate_position_state(
+                    attempt=attempt,
+                    state=broker_state,
+                    snapshot=snapshot,
+                )
+            except WebullProtectiveExitManagerError:
+                self._mark_position_mismatch(attempt)
+                raise
             mapped = _mapped_broker_status(broker_state.status)
             unchanged = (
                 mapped == attempt.status
@@ -428,6 +512,7 @@ class WebullSandboxProtectiveExitManager:
                     attempt=attempt,
                     state=broker_state,
                     reconciled=True,
+                    snapshot=snapshot,
                 ))
         return tuple(outcomes)
 
