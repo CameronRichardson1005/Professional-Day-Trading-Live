@@ -58,3 +58,7 @@ data/webull_10s/
 
 # Generated quantitative research outputs
 runtime/research/
+
+# Local Webull protective-exit sandbox state
+runtime/webull_protective_exits.json
+runtime/webull_protective_exits.json.lock
