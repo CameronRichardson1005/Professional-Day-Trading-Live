@@ -47,6 +47,8 @@ def test_target_touch_uses_fibonacci_limit(bar):
 
     assert result.reason == "TARGET"
     assert result.limit_price == 8.0
+    assert result.stop_price == 6.5
+    assert result.target_price == 8.0
     assert result.bar_started_at == bar.started_at
     assert result.bar_ended_at == bar.ended_at
 

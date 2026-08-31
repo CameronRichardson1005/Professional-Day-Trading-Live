@@ -23,6 +23,8 @@ class ProtectiveExitLevels:
 class ProtectiveExitTrigger:
     reason: Literal["NO_EXIT", "STOP", "TARGET"]
     limit_price: float | None
+    stop_price: float
+    target_price: float
     bar_started_at: datetime
     bar_ended_at: datetime
 
@@ -131,6 +133,8 @@ def evaluate_protective_exit(
             if limit_price is None
             else round(limit_price, 4)
         ),
+        stop_price=round(stop, 4),
+        target_price=round(target, 4),
         bar_started_at=bar.started_at.astimezone(UTC),
         bar_ended_at=bar.ended_at.astimezone(UTC),
     )
