@@ -2386,11 +2386,30 @@ class TradingBot:
             self,
             write_sheets: bool = True,
             publish_dashboard: bool = True,
+            now_fn=None,
+            sleep_fn=None,
     ) -> None:
         eastern = ZoneInfo("America/New_York")
         utc = ZoneInfo("UTC")
 
-        today_eastern = datetime.now(eastern).date()
+        now_fn = now_fn or (
+            lambda: datetime.now(eastern)
+        )
+        sleep_fn = sleep_fn or time_module.sleep
+
+        def current_eastern():
+            current = now_fn()
+
+            if current.tzinfo is None:
+                return current.replace(
+                    tzinfo=eastern,
+                )
+
+            return current.astimezone(
+                eastern
+            )
+
+        today_eastern = current_eastern().date()
 
         market_open_eastern = datetime.combine(
             today_eastern,
@@ -2404,7 +2423,7 @@ class TradingBot:
             tzinfo=eastern,
         )
 
-        now_eastern = datetime.now(eastern)
+        now_eastern = current_eastern()
         earliest_start = (
             market_open_eastern
             - timedelta(minutes=10)
@@ -2504,22 +2523,28 @@ class TradingBot:
             tzinfo=eastern,
         )
 
-        now_eastern = datetime.now(eastern)
+        now_eastern = current_eastern()
 
         if now_eastern < opening_close_eastern:
-            wait_seconds = (
-                opening_close_eastern
-                - now_eastern
-            ).total_seconds()
-
             print(
                 "Waiting for the 09:30-09:45 "
                 "opening candle to close..."
             )
 
-            Event().wait(
-                wait_seconds
-            )
+            while now_eastern < opening_close_eastern:
+                remaining_seconds = (
+                    opening_close_eastern
+                    - now_eastern
+                ).total_seconds()
+
+                sleep_fn(
+                    min(
+                        30.0,
+                        remaining_seconds,
+                    )
+                )
+
+                now_eastern = current_eastern()
 
         print(
             "Opening window complete."
