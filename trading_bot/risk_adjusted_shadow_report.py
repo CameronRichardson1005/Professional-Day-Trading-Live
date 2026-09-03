@@ -16,14 +16,7 @@ from .scanner_performance_summary import (
 
 @dataclass(frozen=True)
 class StrategyPerformanceContext:
-    model: str
-    as_of_date: str
-    strict: bool
-
     manipulation: PerformanceSummary
-    quick_flip: PerformanceSummary
-
-    rows_available_before_date: int
 
 
 @dataclass(frozen=True)
@@ -178,7 +171,7 @@ def build_strategy_performance_context(
     strict: bool = True,
 ) -> StrategyPerformanceContext:
     """
-    Build both strategy histories using only information that
+    Build Manipulation history using only information that
     existed before the requested trading date.
     """
     as_of_date = _date_text(
@@ -199,22 +192,8 @@ def build_strategy_performance_context(
         strict=strict,
     )
 
-    quick_flip = summarize(
-        rows=historical_rows,
-        model=model,
-        strategy="QUICK_FLIP",
-        strict=strict,
-    )
-
     return StrategyPerformanceContext(
-        model=model.upper(),
-        as_of_date=as_of_date,
-        strict=strict,
         manipulation=manipulation,
-        quick_flip=quick_flip,
-        rows_available_before_date=(
-            len(historical_rows)
-        ),
     )
 
 

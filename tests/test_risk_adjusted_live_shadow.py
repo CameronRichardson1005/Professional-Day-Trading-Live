@@ -86,58 +86,18 @@ def test_original_pool_reconstructs_reservations():
         stocks={
             "OPEN": stock,
         },
-        quick_flip_previews=[],
     )
 
     assert pool == 9000.0
 
 
-def test_original_pool_prefers_manipulation():
-    stock = Stock(
-        symbol="OPEN"
-    )
-
-    stock.webull_preview = {
-        "status": "PREVIEW READY",
-        "deployableCapitalPool": 9000.0,
-        "reservedCapitalBeforeBatch": 0.0,
-    }
-
-    pool = derive_original_daily_pool(
-        stocks={
-            "OPEN": stock,
-        },
-        quick_flip_previews=[
-            {
-                "status": "PREVIEW READY",
-                "deployableCapitalPool": 4000.0,
-                "reservedCapitalBeforeBatch": 5000.0,
-            }
-        ],
-    )
-
-    assert pool == 9000.0
 
 
-def test_quick_flip_can_supply_pool_when_no_manipulation():
-    pool = derive_original_daily_pool(
-        stocks={},
-        quick_flip_previews=[
-            {
-                "status": "PREVIEW READY",
-                "deployableCapitalPool": 7200.0,
-                "reservedCapitalBeforeBatch": 1800.0,
-            }
-        ],
-    )
-
-    assert pool == 9000.0
 
 
 def test_no_preview_metadata_returns_none():
     pool = derive_original_daily_pool(
         stocks={},
-        quick_flip_previews=[],
     )
 
     assert pool is None
@@ -158,13 +118,6 @@ def test_reads_actual_production_recommendations():
             stocks={
                 "OPEN": stock,
             },
-            quick_flip_previews=[
-                {
-                    "status": "PREVIEW READY",
-                    "symbol": "SOUN",
-                    "recommendedAllocation": 2500.0,
-                }
-            ],
         )
     )
 
@@ -174,41 +127,6 @@ def test_reads_actual_production_recommendations():
             "OPEN",
         )
     ] == 3000.0
-
-    assert allocations[
-        (
-            "QUICK_FLIP",
-            "SOUN",
-        )
-    ] == 2500.0
-
-
-def test_duplicate_quick_flip_previews_are_accumulated():
-    allocations = (
-        current_production_allocations(
-            stocks={},
-            quick_flip_previews=[
-                {
-                    "status": "PREVIEW READY",
-                    "symbol": "SOUN",
-                    "recommendedAllocation": 1200.0,
-                },
-                {
-                    "status": "PREVIEW READY",
-                    "symbol": "SOUN",
-                    "recommendedAllocation": 800.0,
-                },
-            ],
-        )
-    )
-
-    assert allocations[
-        (
-            "QUICK_FLIP",
-            "SOUN",
-        )
-    ] == 2000.0
-
 
 def test_atomic_shadow_payload_write(
     tmp_path,
@@ -251,6 +169,61 @@ def test_atomic_shadow_payload_write(
     assert not output.with_suffix(
         ".json.tmp"
     ).exists()
+
+
+def test_live_snapshot_interface_is_manipulation_only(
+    monkeypatch,
+    tmp_path,
+):
+    import json
+    import trading_bot.risk_adjusted_live_shadow as live_module
+
+    history = SimpleNamespace(
+        source_path=tmp_path / "historical.csv",
+        source_start_date="2026-03-02",
+        source_end_date="2026-08-13",
+        model="V1",
+        strict=True,
+        performance=SimpleNamespace(
+            manipulation=SimpleNamespace(
+                filled_trades=30,
+                expectancy_per_filled_trade_pct=1.0,
+                win_rate_pct=60.0,
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        live_module,
+        "load_live_shadow_history",
+        lambda **kwargs: history,
+    )
+
+    stock = Stock(
+        symbol="OPEN",
+        signal="INVEST",
+        limit_buy=10.0,
+        limit_sell=12.0,
+        trading_stop_loss=9.0,
+    )
+    stock.webull_preview = {
+        "status": "PREVIEW READY",
+        "deployableCapitalPool": 1000.0,
+        "reservedCapitalBeforeBatch": 0.0,
+        "recommendedAllocation": 1000.0,
+    }
+    output = tmp_path / "shadow.json"
+
+    written, payload = live_module.write_live_shadow_snapshot(
+        trading_date="2026-08-14",
+        stocks={"OPEN": stock},
+        output_path=output,
+    )
+
+    assert written == output
+    assert payload["status"] == "READY"
+    serialized = json.dumps(payload).lower()
+    assert "quickflip" not in serialized
+    assert "quick_flip" not in serialized
 
 
 def test_safe_bot_shadow_wrapper_isolates_failure(
@@ -332,37 +305,14 @@ def test_causal_dominance_shadow_manipulation_consumes_zero_reserve_pool():
             expected_reward_pct=1.5,
             expected_risk_pct=1.0,
         ),
-        RiskAdjustedOpportunity(
-            symbol="RIVN",
-            strategy="QUICK_FLIP",
-            expected_reward_pct=1.0,
-            expected_risk_pct=1.0,
-        ),
     ]
 
     payload = (
         build_causal_dominance_equal_weight_shadow(
             opportunities=opportunities,
-            quick_flip_results={},
-            quick_flip_previews=[
-                {
-                    "status": "PREVIEW READY",
-                    "symbol": "RIVN",
-                    "confirmationTime": (
-                        "2026-08-14T14:00:00+00:00"
-                    ),
-                }
-            ],
             deployable_pool=9000.0,
             production_allocations={},
         )
-    )
-
-    assert (
-        payload[
-            "quickFlipReserveFraction"
-        ]
-        == 0.0
     )
 
     assert len(
@@ -405,89 +355,6 @@ def test_causal_dominance_shadow_manipulation_consumes_zero_reserve_pool():
     assert payload["allocated"] == 9000.0
     assert payload["cashRetained"] == 0.0
 
-    assert (
-        payload[
-            "quickFlipCandidatesObserved"
-        ]
-        == ["RIVN"]
-    )
-
-
-def test_causal_dominance_shadow_uses_first_qf_confirmation_when_no_manipulation():
-    opportunities = [
-        RiskAdjustedOpportunity(
-            symbol="EARLY",
-            strategy="QUICK_FLIP",
-            expected_reward_pct=1.0,
-            expected_risk_pct=1.0,
-        ),
-        RiskAdjustedOpportunity(
-            symbol="LATE",
-            strategy="QUICK_FLIP",
-            expected_reward_pct=2.0,
-            expected_risk_pct=1.0,
-        ),
-    ]
-
-    payload = (
-        build_causal_dominance_equal_weight_shadow(
-            opportunities=opportunities,
-            quick_flip_results={},
-            quick_flip_previews=[
-                {
-                    "status": "PREVIEW READY",
-                    "symbol": "LATE",
-                    "confirmationTime": (
-                        "2026-08-14T14:15:00+00:00"
-                    ),
-                },
-                {
-                    "status": "PREVIEW READY",
-                    "symbol": "EARLY",
-                    "confirmationTime": (
-                        "2026-08-14T14:00:00+00:00"
-                    ),
-                },
-            ],
-            deployable_pool=5000.0,
-            production_allocations={},
-        )
-    )
-
-    assert len(
-        payload["events"]
-    ) == 1
-
-    event = payload[
-        "events"
-    ][0]
-
-    assert (
-        event["eventTime"]
-        == "2026-08-14T14:00:00+00:00"
-    )
-
-    funded = [
-        item
-        for item
-        in event["allocations"]
-        if item["allocationWeight"]
-        > 0
-    ]
-
-    assert len(funded) == 1
-    assert funded[0]["symbol"] == "EARLY"
-
-    assert (
-        funded[0][
-            "recommendedAllocation"
-        ]
-        == 5000.0
-    )
-
-    assert payload["cashRetained"] == 0.0
-
-
 
 def test_live_payload_preserves_v2_and_adds_causal_dominance_shadow(
     monkeypatch,
@@ -521,13 +388,11 @@ def test_live_payload_preserves_v2_and_adds_causal_dominance_shadow(
         ),
         source_start_date="2026-03-02",
         source_end_date="2026-08-13",
+        model="V1",
+        strict=True,
         performance=SimpleNamespace(
-            strict=True,
             manipulation=SimpleNamespace(
                 filled_trades=100,
-            ),
-            quick_flip=SimpleNamespace(
-                filled_trades=30,
             ),
         ),
     )
@@ -537,14 +402,6 @@ def test_live_payload_preserves_v2_and_adds_causal_dominance_shadow(
         "build_live_opportunities",
         lambda **kwargs: list(
             opportunities
-        ),
-    )
-
-    monkeypatch.setattr(
-        live_module,
-        "add_previewed_quick_flip_opportunities",
-        lambda **kwargs: list(
-            kwargs["opportunities"]
         ),
     )
 
@@ -567,8 +424,6 @@ def test_live_payload_preserves_v2_and_adds_causal_dominance_shadow(
         trading_date="2026-08-14",
         history=history,
         stocks={},
-        quick_flip_results={},
-        quick_flip_previews=[],
         deployable_pool=9000.0,
     )
 
@@ -623,20 +478,6 @@ def test_live_payload_preserves_v2_and_adds_causal_dominance_shadow(
     assert (
         shadow["shadowOnly"]
         is True
-    )
-
-    assert (
-        shadow[
-            "quickFlipReserveFraction"
-        ]
-        == 0.0
-    )
-
-    assert (
-        shadow[
-            "quickFlipAutomaticStopLoss"
-        ]
-        is False
     )
 
     assert len(
@@ -703,6 +544,12 @@ def test_live_payload_preserves_v2_and_adds_causal_dominance_shadow(
             "SOUN",
         )
     ] == 6000.0
+
+    import json
+
+    serialized = json.dumps(payload).lower()
+    assert "quickflip" not in serialized
+    assert "quick_flip" not in serialized
 
 
 def test_latest_history_prefers_longest_master_with_same_end_date(

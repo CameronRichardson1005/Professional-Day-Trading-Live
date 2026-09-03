@@ -107,8 +107,6 @@ def test_v1_causal_shadow_serializes_fractional_quantity():
             opportunities=[
                 opportunity,
             ],
-            quick_flip_results={},
-            quick_flip_previews=[],
             deployable_pool=10.0,
             production_allocations={},
         )

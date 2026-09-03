@@ -14,11 +14,7 @@ class RiskAdjustedOpportunity:
     expected_risk_pct:
         Realistic downside risk, in percent.
 
-        Manipulation can use entry-to-trading-stop risk.
-
-        Quick Flip intentionally has no automatic stop loss, so
-        its adapter should eventually use historical adverse
-        excursion (MAE), not an invented stop.
+        Manipulation uses entry-to-trading-stop risk.
 
     expectancy_pct / win_rate_pct:
         Optional historical evidence. These are sample-size
@@ -160,6 +156,15 @@ def score_risk_adjusted_opportunity(
 
     This function does not allocate capital or submit orders.
     """
+    strategy = str(
+        opportunity.strategy
+    ).strip().upper()
+
+    if strategy != "MANIPULATION":
+        raise ValueError(
+            "Only Manipulation opportunities are supported."
+        )
+
     reward = float(
         opportunity.expected_reward_pct
     )

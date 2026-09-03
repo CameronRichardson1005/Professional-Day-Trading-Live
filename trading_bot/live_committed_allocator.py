@@ -21,7 +21,6 @@ from .scanner_performance_summary import (
 )
 from .risk_adjusted_strategy_adapters import (
     build_manipulation_opportunity,
-    build_quick_flip_opportunity,
 )
 
 
@@ -76,20 +75,12 @@ def load_live_committed_history(
     manipulation = performance_before_date(
         production_history=production_history,
         trading_date=trading_date,
-        strategy="MANIPULATION",
-    )
-
-    quick_flip = performance_before_date(
-        production_history=production_history,
-        trading_date=trading_date,
-        strategy="QUICK_FLIP",
     )
 
     return SimpleNamespace(
         source_path=source_path,
         production_history=production_history,
         manipulation=manipulation,
-        quick_flip=quick_flip,
     )
 
 def build_live_manipulation_allocation_plan(
@@ -130,120 +121,6 @@ def build_live_manipulation_allocation_plan(
                 ),
             )
         )
-
-    return build_dominance_equal_weight_plan(
-        opportunities,
-        deployable_pool=deployable_pool,
-    )
-
-
-def build_live_quick_flip_allocation_plan(
-    *,
-    results: dict[str, Any],
-    trading_date: str,
-    deployable_pool: float,
-    research_dir: Path | str = "runtime/research",
-) -> DominanceEqualPlan:
-    """
-    Build one causal Quick Flip confirmation-group decision.
-
-    The caller supplies only the newly confirmed group for the
-    current monitoring event.
-
-    Quick Flip downside uses the committed historical
-    75th-percentile absolute MAE estimate. It remains a ranking
-    input only and is NOT an automatic stop loss.
-
-    This function does not submit broker orders.
-    """
-    history = load_live_committed_history(
-        trading_date=trading_date,
-        research_dir=research_dir,
-    )
-
-    confirmed = []
-
-    for result in results.values():
-        if result is None:
-            continue
-
-        signal = getattr(
-            result,
-            "signal",
-            None,
-        )
-
-        if (
-            signal is None
-            or getattr(
-                signal,
-                "signal",
-                None,
-            )
-            != "INVEST"
-        ):
-            continue
-
-        confirmation = getattr(
-            signal,
-            "confirmation_time",
-            None,
-        )
-
-        if confirmation is None:
-            # Match the causal shadow policy:
-            # an unsequenced Quick Flip opportunity cannot
-            # receive capital.
-            continue
-
-        if hasattr(
-            confirmation,
-            "isoformat",
-        ):
-            confirmation_text = (
-                confirmation.isoformat()
-            )
-        else:
-            confirmation_text = str(
-                confirmation
-            ).strip()
-
-        if not confirmation_text:
-            continue
-
-        confirmed.append(
-            (
-                confirmation_text,
-                signal,
-            )
-        )
-
-    if confirmed:
-        earliest_confirmation = min(
-            confirmation
-            for confirmation, _
-            in confirmed
-        )
-
-        signals = [
-            signal
-            for confirmation, signal
-            in confirmed
-            if confirmation
-            == earliest_confirmation
-        ]
-    else:
-        signals = []
-
-    opportunities = [
-        build_quick_flip_opportunity(
-            signal,
-            performance=(
-                history.quick_flip
-            ),
-        )
-        for signal in signals
-    ]
 
     return build_dominance_equal_weight_plan(
         opportunities,

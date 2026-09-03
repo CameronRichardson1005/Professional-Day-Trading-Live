@@ -2460,7 +2460,7 @@ class TradingBot:
         Run V2 capital allocation in observation-only mode.
 
         Failure here must never interrupt or alter the live
-        Manipulation or Quick Flip workflow.
+        Manipulation workflow.
         """
         try:
             self.write_risk_adjusted_live_shadow(
@@ -2499,16 +2499,6 @@ class TradingBot:
                     self,
                     "stocks",
                     {},
-                ),
-                quick_flip_results=getattr(
-                    self,
-                    "quick_flip_results",
-                    {},
-                ),
-                quick_flip_previews=getattr(
-                    self,
-                    "quick_flip_webull_previews",
-                    [],
                 ),
             )
         )

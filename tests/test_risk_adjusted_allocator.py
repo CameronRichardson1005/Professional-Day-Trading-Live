@@ -241,24 +241,21 @@ def test_trade_nothing_when_nothing_is_attractive():
     assert plan.cash_retained == 5000.0
 
 
-def test_quick_flip_can_use_empirical_mae_as_risk():
-    score = score_risk_adjusted_opportunity(
-        opportunity(
-            "QF",
-            strategy="QUICK_FLIP",
-            reward=5.5,
-            risk=1.8,
-            expectancy=1.2,
-            win_rate=62.0,
-            samples=30,
+def test_non_manipulation_opportunity_is_rejected():
+    with pytest.raises(
+        ValueError,
+        match="Manipulation",
+    ):
+        score_risk_adjusted_opportunity(
+            opportunity(
+                "RETIRED",
+                strategy="QUICK_FLIP",
+                reward=5.5,
+                risk=1.8,
+            )
         )
-    )
 
-    assert score.reward_risk == pytest.approx(
-        3.055556,
-        abs=0.000001,
-    )
-    assert score.eligible is True
+
 
 
 def test_zero_or_negative_risk_is_invalid():

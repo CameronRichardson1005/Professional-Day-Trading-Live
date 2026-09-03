@@ -134,8 +134,8 @@ if not SPREADSHEET_ID:
         "GOOGLE_SPREADSHEET_ID cannot be empty."
     )
 
-# Separate clean workbook for the current Manipulation +
-# Quick Flip workflow. The legacy GOOGLE_SPREADSHEET_ID
+# Separate clean workbook for the current Manipulation workflow.
+# The legacy GOOGLE_SPREADSHEET_ID
 # remains unchanged and continues to preserve the existing
 # workbook/history.
 NEW_TRADING_SPREADSHEET_ID = os.getenv(

@@ -10,7 +10,19 @@ from trading_bot.risk_adjusted_allocator import (
 def history():
     return SimpleNamespace(
         manipulation=object(),
-        quick_flip=object(),
+    )
+
+
+def test_quick_flip_allocation_interfaces_are_removed():
+    import trading_bot.risk_adjusted_strategy_adapters as adapters
+
+    assert not hasattr(
+        module,
+        "build_live_quick_flip_allocation_plan",
+    )
+    assert not hasattr(
+        adapters,
+        "build_quick_flip_opportunity",
     )
 
 
@@ -151,288 +163,11 @@ def test_live_manipulation_equal_weights_when_not_dominant(
     }
 
 
-def test_live_quick_flip_group_uses_same_committed_policy(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        module,
-        "load_live_committed_history",
-        lambda **kwargs: history(),
-    )
-
-    monkeypatch.setattr(
-        module,
-        "build_quick_flip_opportunity",
-        lambda signal, *, performance: (
-            RiskAdjustedOpportunity(
-                symbol=signal.symbol,
-                strategy="QUICK_FLIP",
-                expected_reward_pct=(
-                    3.0
-                    if signal.symbol == "BEST"
-                    else 1.0
-                ),
-                expected_risk_pct=1.0,
-            )
-        ),
-    )
-
-    results = {
-        symbol: SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol=symbol,
-                signal="INVEST",
-                confirmation_time=(
-                    "2026-08-17T14:00:00+00:00"
-                ),
-            )
-        )
-        for symbol in (
-            "BEST",
-            "OTHER",
-        )
-    }
-
-    plan = (
-        module
-        .build_live_quick_flip_allocation_plan(
-            results=results,
-            trading_date="2026-08-17",
-            deployable_pool=6000.0,
-        )
-    )
-
-    assert (
-        plan.decision_reason
-        == "DOMINANT_OPPORTUNITY"
-    )
-
-    funded = [
-        item
-        for item in plan.allocations
-        if item.allocation_weight > 0
-    ]
-
-    assert len(funded) == 1
-    assert funded[0].symbol == "BEST"
-    assert (
-        funded[0].recommended_allocation
-        == 6000.0
-    )
-
-def test_live_quick_flip_uses_earliest_confirmation_group_only(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        module,
-        "load_live_committed_history",
-        lambda **kwargs: history(),
-    )
-
-    monkeypatch.setattr(
-        module,
-        "build_quick_flip_opportunity",
-        lambda signal, *, performance: (
-            RiskAdjustedOpportunity(
-                symbol=signal.symbol,
-                strategy="QUICK_FLIP",
-                expected_reward_pct=(
-                    10.0
-                    if signal.symbol == "LATE"
-                    else 2.0
-                ),
-                expected_risk_pct=1.0,
-            )
-        ),
-    )
-
-    results = {
-        "EARLY": SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol="EARLY",
-                signal="INVEST",
-                confirmation_time=(
-                    "2026-08-17T14:00:00+00:00"
-                ),
-            )
-        ),
-        "LATE": SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol="LATE",
-                signal="INVEST",
-                confirmation_time=(
-                    "2026-08-17T14:20:00+00:00"
-                ),
-            )
-        ),
-    }
-
-    plan = (
-        module
-        .build_live_quick_flip_allocation_plan(
-            results=results,
-            trading_date="2026-08-17",
-            deployable_pool=5000.0,
-        )
-    )
-
-    assert {
-        item.symbol
-        for item in plan.allocations
-    } == {
-        "EARLY",
-    }
-
-    assert (
-        plan.allocations[0]
-        .recommended_allocation
-        == 5000.0
-    )
 
 
-def test_live_quick_flip_ranks_same_confirmation_group_together(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        module,
-        "load_live_committed_history",
-        lambda **kwargs: history(),
-    )
-
-    rewards = {
-        "A": 3.0,
-        "B": 1.0,
-        "LATER": 100.0,
-    }
-
-    monkeypatch.setattr(
-        module,
-        "build_quick_flip_opportunity",
-        lambda signal, *, performance: (
-            RiskAdjustedOpportunity(
-                symbol=signal.symbol,
-                strategy="QUICK_FLIP",
-                expected_reward_pct=(
-                    rewards[signal.symbol]
-                ),
-                expected_risk_pct=1.0,
-            )
-        ),
-    )
-
-    first_time = (
-        "2026-08-17T14:00:00+00:00"
-    )
-
-    results = {
-        "A": SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol="A",
-                signal="INVEST",
-                confirmation_time=first_time,
-            )
-        ),
-        "B": SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol="B",
-                signal="INVEST",
-                confirmation_time=first_time,
-            )
-        ),
-        "LATER": SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol="LATER",
-                signal="INVEST",
-                confirmation_time=(
-                    "2026-08-17T14:30:00+00:00"
-                ),
-            )
-        ),
-    }
-
-    plan = (
-        module
-        .build_live_quick_flip_allocation_plan(
-            results=results,
-            trading_date="2026-08-17",
-            deployable_pool=6000.0,
-        )
-    )
-
-    assert {
-        item.symbol
-        for item in plan.allocations
-    } == {
-        "A",
-        "B",
-    }
-
-    assert (
-        plan.decision_reason
-        == "DOMINANT_OPPORTUNITY"
-    )
-
-    funded = [
-        item
-        for item in plan.allocations
-        if item.allocation_weight > 0
-    ]
-
-    assert len(funded) == 1
-    assert funded[0].symbol == "A"
-    assert (
-        funded[0].recommended_allocation
-        == 6000.0
-    )
 
 
-def test_live_quick_flip_missing_confirmation_is_not_sequenced(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        module,
-        "load_live_committed_history",
-        lambda **kwargs: history(),
-    )
 
-    monkeypatch.setattr(
-        module,
-        "build_quick_flip_opportunity",
-        lambda signal, *, performance: (
-            RiskAdjustedOpportunity(
-                symbol=signal.symbol,
-                strategy="QUICK_FLIP",
-                expected_reward_pct=2.0,
-                expected_risk_pct=1.0,
-            )
-        ),
-    )
-
-    results = {
-        "NO_TIME": SimpleNamespace(
-            signal=SimpleNamespace(
-                symbol="NO_TIME",
-                signal="INVEST",
-                confirmation_time=None,
-            )
-        )
-    }
-
-    plan = (
-        module
-        .build_live_quick_flip_allocation_plan(
-            results=results,
-            trading_date="2026-08-17",
-            deployable_pool=5000.0,
-        )
-    )
-
-    assert (
-        plan.decision_reason
-        == "NO_CANDIDATES"
-    )
-
-    assert plan.cash_retained == 5000.0
 
 
 def test_live_history_uses_walk_forward_production_context(
@@ -466,8 +201,6 @@ def test_live_history_uses_walk_forward_production_context(
     ]
 
     manipulation = object()
-    quick_flip = object()
-
     seen = []
 
     monkeypatch.setattr(
@@ -508,7 +241,6 @@ def test_live_history_uses_walk_forward_production_context(
         *,
         production_history,
         trading_date,
-        strategy,
     ):
         assert (
             production_history
@@ -520,19 +252,8 @@ def test_live_history_uses_walk_forward_production_context(
             == "2026-08-14"
         )
 
-        seen.append(
-            strategy
-        )
-
-        if strategy == "MANIPULATION":
-            return manipulation
-
-        if strategy == "QUICK_FLIP":
-            return quick_flip
-
-        raise AssertionError(
-            "Unexpected strategy."
-        )
+        seen.append("MANIPULATION")
+        return manipulation
 
     monkeypatch.setattr(
         module,
@@ -560,12 +281,7 @@ def test_live_history_uses_walk_forward_production_context(
         is manipulation
     )
 
-    assert (
-        result.quick_flip
-        is quick_flip
-    )
-
     assert seen == [
         "MANIPULATION",
-        "QUICK_FLIP",
     ]
+    assert not hasattr(result, "quick_flip")
