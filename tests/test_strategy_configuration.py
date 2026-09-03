@@ -24,12 +24,3 @@ def test_manipulation_strategy_name():
         config.MANIPULATION_STRATEGY_NAME
         == "MANIPULATION_OPENING_15M"
     )
-
-
-def test_quick_flip_monitoring_configuration():
-    assert config.QUICK_FLIP_MONITOR_START == "09:45"
-    assert config.QUICK_FLIP_MONITOR_CUTOFF == "11:00"
-    assert (
-        config.QUICK_FLIP_MONITOR_INTERVAL_SECONDS
-        == 60
-    )

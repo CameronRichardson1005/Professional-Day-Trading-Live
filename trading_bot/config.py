@@ -61,12 +61,6 @@ MANIPULATION_STRATEGY_NAME = "MANIPULATION_OPENING_15M"
 # Real broker submission remains intentionally unsupported.
 REAL_ORDER_SUBMISSION_ENABLED = False
 
-# Quick Flip monitors completed 5-minute reversal candles
-# after the 09:30-09:45 opening range has closed.
-QUICK_FLIP_MONITOR_START = "09:45"
-QUICK_FLIP_MONITOR_CUTOFF = "11:00"
-QUICK_FLIP_MONITOR_INTERVAL_SECONDS = 60
-
 TICKERS = [
     "BBAI",
     "OPEN",

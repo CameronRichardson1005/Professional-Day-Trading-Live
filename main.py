@@ -158,14 +158,8 @@ def main() -> int:
                 return 1
 
         # -----------------------------------------
-        # Native-timeframe live workflow
-        #
-        # Manipulation:
-        #   Webull native 15Min opening candle
-        #
-        # Quick Flip:
-        #   Webull native 15Min opening box
-        #   Webull native completed 5Min candles
+        # Native-timeframe live workflow:
+        # Manipulation uses the Webull native 15Min opening candle.
         # -----------------------------------------
         elif mode == "live":
             if len(sys.argv) != 2:
@@ -508,16 +502,6 @@ def main() -> int:
                         result["manipulation"]
                     )
                     if result["manipulation"]
-                    else "None"
-                )
-            )
-            print(
-                "Quick Flip INVEST: "
-                + (
-                    ", ".join(
-                        result["quick_flip"]
-                    )
-                    if result["quick_flip"]
                     else "None"
                 )
             )
