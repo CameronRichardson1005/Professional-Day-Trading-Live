@@ -10,6 +10,7 @@ def make_stats(
         avg_price=10.0,
         avg_range=0.50,
         avg_range_pct=5.0,
+        latest_price=None,
 ):
     return StockStats(
         symbol=symbol,
@@ -18,6 +19,7 @@ def make_stats(
         avg_price=avg_price,
         avg_range=avg_range,
         avg_range_pct=avg_range_pct,
+        latest_price=latest_price,
     )
 
 
@@ -59,6 +61,46 @@ def test_scanner_selects_top_three_by_ranking_score():
         "BBB",
         "CCC",
     ]
+
+
+def test_scanner_promotes_affordable_candidate_when_top_rank_is_too_expensive():
+    scanner = StockScanner(
+        current_symbols=[],
+        rules=ScannerRules(candidate_limit=2),
+        maximum_affordable_price=50.0,
+    )
+
+    statistics = [
+        make_stats(
+            "EXPENSIVE",
+            avg_volume=5_000_000,
+            avg_price=100.0,
+            avg_range_pct=10.0,
+            latest_price=75.0,
+        ),
+        make_stats(
+            "FIRST",
+            avg_volume=2_000_000,
+            avg_price=20.0,
+            avg_range_pct=8.0,
+            latest_price=25.0,
+        ),
+        make_stats(
+            "SECOND",
+            avg_volume=1_500_000,
+            avg_price=15.0,
+            avg_range_pct=7.0,
+            latest_price=18.0,
+        ),
+    ]
+
+    assert scanner.select_symbols(statistics) == [
+        "FIRST",
+        "SECOND",
+    ]
+    assert scanner.eligibility_failures(
+        statistics[0]
+    ) == ["PRICE ABOVE AFFORDABILITY LIMIT"]
 
 
 def test_scanner_rejects_ineligible_candidates():

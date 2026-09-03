@@ -34,6 +34,10 @@ def test_live_production_stops_after_manipulation_without_quick_flip_routing(
     bot.scanner_statistics = None
     bot.scanner = SimpleNamespace()
 
+    bot._configure_live_scanner_affordability = (
+        lambda: events.append("affordability")
+    )
+
     bot.refresh_symbols_for_date = (
         lambda date_str: ["OPEN"]
     )
@@ -93,6 +97,7 @@ def test_live_production_stops_after_manipulation_without_quick_flip_routing(
     )
 
     assert events == [
+        "affordability",
         "strategy",
         "dashboard",
         "risk-shadow",

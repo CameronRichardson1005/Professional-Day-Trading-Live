@@ -19,6 +19,9 @@ from .webull_preview_store import (
 from .webull_account_snapshot import (
     WebullAccountSnapshotClient,
 )
+from .capital_allocator import (
+    build_cash_safe_exposure_ceiling,
+)
 from .webull_pnl_broker import WebullPnlBrokerReader
 from .webull_pnl_ledger import WebullPnlLedgerStore
 from .webull_pnl_reconciler import (
@@ -63,6 +66,7 @@ from .config import (
     WEBULL_PNL_HISTORY_START_DATE,
     WEBULL_PNL_LEDGER_ENABLED,
     WEBULL_PNL_LEDGER_FILE,
+    WEBULL_CAPITAL_DEPLOYMENT_FRACTION,
 )
 from .dashboard_exporter import DashboardExporter
 from .models import Stock
@@ -113,6 +117,12 @@ class TradingBot:
         # TradingBot construction and unit tests from
         # authenticating against Webull.
         self.webull_strategy_market_data = None
+
+        # Constructed only for the live 09:30 scanner. Tests and
+        # non-live scanner modes do not contact the account API.
+        self.webull_account_snapshot_client_factory = (
+            WebullAccountSnapshotClient
+        )
 
         # Active live Manipulation strategy.
         self.strategy = ManipulationStrategy()
@@ -1299,6 +1309,72 @@ class TradingBot:
 
         return selected_symbols
 
+    def _configure_live_scanner_affordability(
+            self,
+    ) -> None:
+        """
+        Limit live candidates to one-share-affordable symbols.
+
+        The limit uses the same conservative cash base and
+        deployment fraction as preview sizing. Account failures
+        preserve the scanner's established unfiltered fallback.
+        """
+        snapshot_factory = getattr(
+            self,
+            "webull_account_snapshot_client_factory",
+            None,
+        )
+
+        if snapshot_factory is None:
+            return
+
+        self.scanner.maximum_affordable_price = None
+
+        try:
+            account = (
+                snapshot_factory()
+                .get_account_state()
+            )
+
+            if not account.data_is_current:
+                raise RuntimeError(
+                    "Account snapshot is stale."
+                )
+
+            exposure_ceiling = (
+                build_cash_safe_exposure_ceiling(
+                    account,
+                    deployment_fraction=(
+                        WEBULL_CAPITAL_DEPLOYMENT_FRACTION
+                    ),
+                )
+            )
+
+            maximum_affordable_price = round(
+                max(
+                    0.0,
+                    exposure_ceiling
+                    - account.current_total_exposure,
+                ),
+                2,
+            )
+
+        except Exception:
+            print(
+                "Scanner affordability check unavailable. "
+                "Continuing without affordability filtering."
+            )
+            return
+
+        self.scanner.maximum_affordable_price = (
+            maximum_affordable_price
+        )
+
+        print(
+            "Scanner whole-share affordability ceiling: "
+            f"${maximum_affordable_price:.2f}."
+        )
+
     def initialise_trading_sheets(
             self,
     ) -> None:
@@ -2456,6 +2532,8 @@ class TradingBot:
         ).replace(tzinfo=None)
 
         date_str = today_eastern.strftime("%Y-%m-%d")
+
+        self._configure_live_scanner_affordability()
 
         selected_symbols = (
             self.refresh_symbols_for_date(date_str)

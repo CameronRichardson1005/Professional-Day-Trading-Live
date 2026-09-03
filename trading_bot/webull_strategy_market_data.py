@@ -428,6 +428,7 @@ class WebullStrategyMarketData:
                     avg_range_pct=(
                         avg_range_pct
                     ),
+                    latest_price=selected[-1][2],
                 )
             )
 

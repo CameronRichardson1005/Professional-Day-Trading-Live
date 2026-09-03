@@ -2181,6 +2181,8 @@ class SheetsClient:
             sheet_name="Daily Summary",
         )
 
+        self.format_worksheet(worksheet)
+
     def write_paper_performance(
         self,
         *,
@@ -2609,6 +2611,8 @@ class SheetsClient:
             sheet_name="Production Runs",
         )
 
+        self.format_worksheet(worksheet)
+
 
     def refresh_today_sheet(
         self,
@@ -2806,6 +2810,21 @@ class SheetsClient:
             value_input_option="USER_ENTERED",
         )
 
+        values_cache = getattr(
+            self,
+            "_worksheet_values_cache",
+            None,
+        )
+
+        if values_cache is None:
+            values_cache = {}
+            self._worksheet_values_cache = values_cache
+
+        values_cache[worksheet.title] = [
+            list(row)
+            for row in normalised_rows
+        ]
+
         self.format_worksheet(worksheet)
 
         print(
@@ -2898,14 +2917,15 @@ class SheetsClient:
         date_str: str,
     ) -> None:
         """
-        Complete the permanent daily archive and professionally
-        format every worksheet.
+        Complete the permanent daily archive incrementally.
+
+        Bulk history sorting and whole-workbook formatting remain
+        explicit maintenance operations. They are intentionally
+        excluded from the time-sensitive morning workflow.
         """
         self.write_daily_summary(date_str)
         self.write_production_run(date_str)
-        self.sort_history_sheets()
         self.refresh_today_sheet(date_str)
-        self.format_all_sheets()
 
         print(
             f"Google Sheets daily archive finalised for "

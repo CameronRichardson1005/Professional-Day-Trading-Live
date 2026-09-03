@@ -15,6 +15,7 @@ class StockStats:
     avg_price: float
     avg_range: float
     avg_range_pct: float
+    latest_price: float | None = None
 
     @property
     def ranking_score(self) -> float:
@@ -85,11 +86,15 @@ class StockScanner:
             self,
             current_symbols: Sequence[str],
             rules: ScannerRules | None = None,
+            maximum_affordable_price: float | None = None,
     ) -> None:
         self.current_symbols = list(
             dict.fromkeys(current_symbols)
         )
         self.rules = rules or ScannerRules()
+        self.maximum_affordable_price = (
+            maximum_affordable_price
+        )
 
     def is_eligible(self, stats: StockStats) -> bool:
         return not self.eligibility_failures(stats)
@@ -111,6 +116,18 @@ class StockScanner:
             and stats.avg_price > rules.maximum_price
         ):
             failures.append("PRICE ABOVE MAXIMUM")
+        elif (
+            self.maximum_affordable_price is not None
+            and (
+                stats.latest_price
+                if stats.latest_price is not None
+                else stats.avg_price
+            )
+            > self.maximum_affordable_price
+        ):
+            failures.append(
+                "PRICE ABOVE AFFORDABILITY LIMIT"
+            )
 
         if (
             stats.avg_volume

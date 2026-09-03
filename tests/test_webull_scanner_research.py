@@ -82,6 +82,9 @@ def test_webull_scanner_statistics_use_only_prior_sessions():
     assert stats.avg_price == pytest.approx(
         12.0
     )
+    assert stats.latest_price == pytest.approx(
+        14.0
+    )
     assert stats.avg_range == pytest.approx(
         2.0
     )

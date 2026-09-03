@@ -89,7 +89,6 @@ CANDIDATE_TICKERS = [
     "NVDA",
     "AMD",
     "INTC",
-    "MU",
     "F",
     "NIO",
     "LCID",

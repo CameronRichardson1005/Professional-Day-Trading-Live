@@ -2,16 +2,26 @@ from trading_bot.sheets_client import SheetsClient
 
 
 class FakeWorksheet:
-    def __init__(self):
-        self.title = "Efficiency Test"
+    def __init__(
+            self,
+            title="Efficiency Test",
+            values=None,
+    ):
+        self.title = title
         self.id = 123
-        self.values = [
-            ["Date", "Value"],
-            ["2026-08-16", "keep"],
-            ["2026-08-17", "old"],
-        ]
+        self.values = (
+            [
+                ["Date", "Value"],
+                ["2026-08-16", "keep"],
+                ["2026-08-17", "old"],
+            ]
+            if values is None
+            else [list(row) for row in values]
+        )
         self.read_count = 0
         self.update_count = 0
+        self.clear_count = 0
+        self.resize_count = 0
 
     def get_all_values(self):
         self.read_count += 1
@@ -35,6 +45,13 @@ class FakeWorksheet:
 
     def batch_clear(self, ranges):
         return None
+
+    def clear(self):
+        self.clear_count += 1
+        self.values = []
+
+    def resize(self, *, rows, cols):
+        self.resize_count += 1
 
 
 class FakeSpreadsheet:
@@ -115,6 +132,182 @@ def test_replace_and_format_use_one_sheet_read():
     # Formatting reuses the table we just wrote.
     assert worksheet.read_count == 1
     assert spreadsheet.batch_updates
+
+
+def test_daily_finalization_avoids_bulk_workbook_maintenance():
+    client = object.__new__(SheetsClient)
+    operations = []
+
+    client.write_daily_summary = (
+        lambda date_str: operations.append(
+            ("summary", date_str)
+        )
+    )
+    client.write_production_run = (
+        lambda date_str: operations.append(
+            ("production", date_str)
+        )
+    )
+    client.refresh_today_sheet = (
+        lambda date_str: operations.append(
+            ("today", date_str)
+        )
+    )
+    client.sort_history_sheets = lambda: operations.append(
+        ("bulk-sort", None)
+    )
+    client.format_all_sheets = lambda: operations.append(
+        ("bulk-format", None)
+    )
+
+    client.finalise_daily_workbook(
+        "2026-09-03"
+    )
+
+    assert operations == [
+        ("summary", "2026-09-03"),
+        ("production", "2026-09-03"),
+        ("today", "2026-09-03"),
+    ]
+
+
+def test_production_run_formats_from_written_values_without_extra_read():
+    worksheet = FakeWorksheet(
+        title="Production Runs",
+        values=[],
+    )
+    spreadsheet = FakeSpreadsheet(
+        worksheet
+    )
+
+    client = object.__new__(SheetsClient)
+    client.spreadsheet = spreadsheet
+
+    client.write_production_run(
+        "2026-09-03"
+    )
+
+    assert worksheet.read_count == 1
+    assert len(spreadsheet.batch_updates) == 1
+
+
+def test_daily_summary_formats_from_written_values_without_extra_read():
+    scanner = FakeWorksheet(
+        title="Scanner Dashboard",
+        values=[
+            [
+                "Date", "Symbol", "A", "B", "C",
+                "D", "E", "F", "Eligible", "Selected",
+            ],
+            [
+                "2026-09-03", "OPEN", "", "", "",
+                "", "", "", "YES", "YES",
+            ],
+        ],
+    )
+    invest = FakeWorksheet(
+        title="Invest",
+        values=[
+            ["Date", "Signal"],
+            ["2026-09-03", "INVEST"],
+        ],
+    )
+    orders = FakeWorksheet(
+        title="Orders",
+        values=[
+            ["Date", "Webull Preview", "Submitted"],
+            ["2026-09-03", "PREVIEW READY", "NO"],
+        ],
+    )
+    summary = FakeWorksheet(
+        title="Daily Summary",
+        values=[],
+    )
+
+    class SummarySpreadsheet(FakeSpreadsheet):
+        def __init__(self):
+            super().__init__(summary)
+            self.by_title = {
+                worksheet.title: worksheet
+                for worksheet in (
+                    scanner,
+                    invest,
+                    orders,
+                    summary,
+                )
+            }
+
+        def worksheet(self, title):
+            self.lookup_count += 1
+            return self.by_title[title]
+
+    spreadsheet = SummarySpreadsheet()
+    client = object.__new__(SheetsClient)
+    client.spreadsheet = spreadsheet
+
+    client.write_daily_summary(
+        "2026-09-03"
+    )
+
+    assert summary.read_count == 1
+    assert len(spreadsheet.batch_updates) == 1
+
+
+def test_today_sheet_formats_written_values_without_reading_them_back():
+    summary = FakeWorksheet(
+        title="Daily Summary",
+        values=[
+            ["Date", "Status"],
+            ["2026-09-03", "COMPLETE"],
+        ],
+    )
+    orders = FakeWorksheet(
+        title="Orders",
+        values=[
+            ["Date", "Symbol"],
+            ["2026-09-03", "OPEN"],
+        ],
+    )
+    invest = FakeWorksheet(
+        title="Invest",
+        values=[
+            ["Date", "Signal"],
+            ["2026-09-03", "INVEST"],
+        ],
+    )
+    today = FakeWorksheet(
+        title="Today",
+        values=[],
+    )
+
+    class TodaySpreadsheet(FakeSpreadsheet):
+        def __init__(self):
+            super().__init__(today)
+            self.by_title = {
+                worksheet.title: worksheet
+                for worksheet in (
+                    summary,
+                    orders,
+                    invest,
+                    today,
+                )
+            }
+
+        def worksheet(self, title):
+            self.lookup_count += 1
+            return self.by_title[title]
+
+    spreadsheet = TodaySpreadsheet()
+    client = object.__new__(SheetsClient)
+    client.spreadsheet = spreadsheet
+
+    client.refresh_today_sheet(
+        "2026-09-03"
+    )
+
+    assert today.read_count == 0
+    assert today.update_count == 1
+    assert len(spreadsheet.batch_updates) == 1
 
 
 def _api_error(status_code):
