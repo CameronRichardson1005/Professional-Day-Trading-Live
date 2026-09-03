@@ -80,6 +80,46 @@ def intent(**overrides):
     return WebullOrderIntent(**values)
 
 
+def test_live_order_store_rejects_new_quick_flip_intent(
+    tmp_path,
+):
+    path = tmp_path / "live-orders.json"
+    store = WebullLiveOrderStore(path)
+
+    with pytest.raises(
+        WebullLiveOrderStoreError,
+        match="RETIRED_STRATEGY",
+    ):
+        store.reserve(
+            intent(strategy_name=" Quick_Flip "),
+            now=NOW,
+        )
+
+    assert not path.exists()
+
+
+def test_historical_quick_flip_live_order_remains_readable(
+    tmp_path,
+):
+    path = tmp_path / "live-orders.json"
+    retired_intent = intent(strategy_name="QUICK_FLIP")
+    identity = build_order_identity(retired_intent)
+    _write_document(
+        path,
+        [_raw_record(
+            idempotency_key=identity.idempotency_key,
+            client_order_id=identity.client_order_id,
+            strategy_name="QUICK_FLIP",
+        )],
+    )
+
+    records = WebullLiveOrderStore(path).load()
+
+    assert records[identity.client_order_id].strategy_name == (
+        "QUICK_FLIP"
+    )
+
+
 def record(**overrides):
     identity = build_order_identity(intent())
     values = {

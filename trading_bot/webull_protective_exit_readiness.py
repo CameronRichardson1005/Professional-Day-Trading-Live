@@ -90,7 +90,7 @@ def _fixed_readiness_reconciliation(
         market_price=8.0,
         gross_realized_pnl=round(sold, 2),
         gross_unrealized_pnl=round(remaining_quantity, 2),
-        strategy_name="QUICK_FLIP",
+        strategy_name="UNSUPPORTED_STRATEGY",
         fibonacci_target=8.0,
         stop_price=6.5,
         preview_match_status="MATCHED",

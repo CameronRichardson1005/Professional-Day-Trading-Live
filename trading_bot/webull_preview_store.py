@@ -426,6 +426,27 @@ class WebullPreviewStore:
         self,
         previews: list[dict[str, Any]],
     ) -> None:
+        for preview in previews:
+            if not isinstance(preview, dict):
+                continue
+
+            strategy_name = preview.get(
+                "strategyName",
+                "",
+            )
+            normalized_strategy = " ".join(
+                str(strategy_name)
+                .strip()
+                .replace("_", " ")
+                .casefold()
+                .split()
+            )
+
+            if normalized_strategy == "quick flip":
+                raise WebullPreviewStoreError(
+                    "Quick Flip is a retired strategy."
+                )
+
         validated = [
             self._validate_preview(preview)
             for preview in previews

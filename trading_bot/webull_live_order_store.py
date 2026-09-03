@@ -676,6 +676,19 @@ class WebullLiveOrderStore:
         *,
         now: datetime,
     ) -> WebullLiveOrderRecord:
+        normalized_strategy = " ".join(
+            str(intent.strategy_name)
+            .strip()
+            .replace("_", " ")
+            .casefold()
+            .split()
+        )
+
+        if normalized_strategy == "quick flip":
+            raise WebullLiveOrderStoreError(
+                "RETIRED_STRATEGY"
+            )
+
         with self._locked(exclusive=True):
             identity = build_order_identity(intent)
             record = validate_live_order_record(

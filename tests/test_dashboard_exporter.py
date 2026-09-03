@@ -1,3 +1,5 @@
+import json
+
 from trading_bot.dashboard_exporter import (
     DashboardExporter,
 )
@@ -49,6 +51,10 @@ def test_complete_invest_includes_levels():
         "stop": 8.809,
         "tradingStop": 8.759,
     }
+
+    serialized = json.dumps(payload).lower()
+    assert "quick_flip" not in serialized
+    assert "quick flip" not in serialized
 
 
 def test_incomplete_symbol_suppresses_signal_and_levels():

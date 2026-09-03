@@ -215,6 +215,39 @@ def test_approved_preview_creates_paper_order(
     assert persisted == result
 
 
+def test_retired_quick_flip_preview_is_rejected_before_mutation(
+    tmp_path,
+):
+    service, queue, ticket, snapshot, store = (
+        build_service(tmp_path)
+    )
+    retired = service.preview_store.load_preview("OPEN")
+    retired["strategyName"] = "QUICK_FLIP"
+
+    class HistoricalPreviewStore:
+        @staticmethod
+        def load_preview(symbol):
+            assert symbol == "OPEN"
+            return dict(retired)
+
+    service.preview_store = HistoricalPreviewStore()
+
+    with pytest.raises(
+        WebullPaperOrderServiceError,
+        match="RETIRED_STRATEGY",
+    ):
+        service.submit_paper_order(
+            symbol="OPEN",
+            approval_id=ticket.approval_id,
+            approval_token=ticket.approval_token,
+        )
+
+    assert queue.status(ticket.approval_id) == "APPROVED"
+    assert store.load() == {}
+    assert snapshot.calls == 0
+    assert service.broker_risk_gate.calls == []
+
+
 def test_progressing_clock_validates_after_fresh_broker_observation(
     tmp_path,
     monkeypatch,

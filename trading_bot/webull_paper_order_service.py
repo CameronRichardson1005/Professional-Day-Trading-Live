@@ -136,6 +136,19 @@ class WebullPaperOrderService:
                 "PREVIEW_NOT_FOUND"
             )
 
+        normalized_strategy = " ".join(
+            str(preview.get("strategyName", ""))
+            .strip()
+            .replace("_", " ")
+            .casefold()
+            .split()
+        )
+
+        if normalized_strategy == "quick flip":
+            raise WebullPaperOrderServiceError(
+                "RETIRED_STRATEGY"
+            )
+
         if preview["status"] != "PREVIEW READY":
             raise WebullPaperOrderServiceError(
                 "PREVIEW_NOT_READY"
