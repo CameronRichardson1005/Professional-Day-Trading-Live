@@ -167,7 +167,7 @@ class TradingBot:
     ) -> WebullStrategyMarketData:
         """
         Lazily construct the read-only Webull market-data
-        adapter used by live Manipulation and Quick Flip.
+        adapter used by live Manipulation.
 
         This method exposes no order functionality.
         """
@@ -1359,8 +1359,7 @@ class TradingBot:
             self,
     ) -> None:
         """
-        Initialise the separate clean Manipulation + Quick Flip
-        workbook.
+        Initialise the separate clean Manipulation workbook.
 
         This method never changes the legacy self.sheets client.
         """
@@ -1392,7 +1391,7 @@ class TradingBot:
     ) -> None:
         """
         Write the scanner view to the separate clean
-        Manipulation + Quick Flip workbook.
+        Manipulation workbook.
         """
         self.initialise_trading_sheets()
 
@@ -1551,14 +1550,11 @@ class TradingBot:
             date_str: str,
     ) -> None:
         """
-        Rebuild the concise current-session capital dashboard.
+        Rebuild the current-session Manipulation capital dashboard.
 
-        PREVIEW READY rows use the committed policy's real rank,
-        allocation weight, and recommended allocation.
-
-        Valid Quick Flip signals blocked by an earlier causal
-        capital event remain visible with zero allocation. No
-        blocked row implies a broker preview or submission.
+        PREVIEW READY and PREVIEW UNFUNDED rows use the committed
+        Manipulation policy's real rank, allocation weight, and
+        recommended allocation.
         """
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -1628,242 +1624,6 @@ class TradingBot:
                     "",
                 ),
                 "status": preview.get("status"),
-            })
-
-        for preview in getattr(
-            self,
-            "quick_flip_webull_previews",
-            [],
-        ):
-            if (
-                not isinstance(preview, dict)
-                or preview.get("status")
-                not in {
-                    "PREVIEW READY",
-                    "PREVIEW UNFUNDED",
-                }
-            ):
-                continue
-
-            tp1 = preview.get(
-                "takeProfit1",
-                "",
-            )
-
-            tp2 = preview.get(
-                "takeProfit2",
-                "",
-            )
-
-            if tp1 != "" and tp2 != "":
-                exit_value = (
-                    f"{tp1} / {tp2}"
-                )
-            elif tp1 != "":
-                exit_value = tp1
-            else:
-                exit_value = tp2
-
-            previews.append({
-                "time": datetime.now(
-                    eastern
-                ).strftime("%H:%M:%S"),
-                "rank": preview.get(
-                    "allocationRank",
-                    "",
-                ),
-                "strategy": "Quick Flip",
-                "symbol": preview.get(
-                    "symbol",
-                    "",
-                ),
-                "entry": preview.get(
-                    "limitBuy",
-                    "",
-                ),
-                "exit": exit_value,
-                "quantity": preview.get(
-                    "quantity",
-                    "",
-                ),
-                "allocation_weight": preview.get(
-                    "allocationWeight",
-                    "",
-                ),
-                "recommended_allocation": preview.get(
-                    "recommendedAllocation",
-                    "",
-                ),
-                "status": preview.get("status"),
-            })
-
-        ready_qf_symbols = {
-            str(
-                preview.get(
-                    "symbol",
-                    "",
-                )
-            ).strip().upper()
-            for preview in getattr(
-                self,
-                "quick_flip_webull_previews",
-                [],
-            )
-            if (
-                isinstance(preview, dict)
-                and preview.get("status") in {
-                    "PREVIEW READY",
-                    "PREVIEW UNFUNDED",
-                }
-            )
-        }
-
-        manipulation_funded = bool(
-            getattr(
-                self,
-                "live_committed_policy_manipulation_funded",
-                False,
-            )
-        )
-
-        quick_flip_funded = bool(
-            getattr(
-                self,
-                "live_committed_policy_quick_flip_funded",
-                False,
-            )
-        )
-
-        for symbol, result in getattr(
-            self,
-            "quick_flip_results",
-            {},
-        ).items():
-            if result is None:
-                continue
-
-            signal = getattr(
-                result,
-                "signal",
-                None,
-            )
-
-            if (
-                signal is None
-                or getattr(
-                    signal,
-                    "signal",
-                    None,
-                )
-                != "INVEST"
-            ):
-                continue
-
-            symbol_upper = str(
-                symbol
-            ).strip().upper()
-
-            if symbol_upper in ready_qf_symbols:
-                continue
-
-            if manipulation_funded:
-                display_status = (
-                    "BLOCKED BY MANIPULATION"
-                )
-            elif quick_flip_funded:
-                display_status = (
-                    "BLOCKED BY EARLIER QUICK FLIP"
-                )
-            else:
-                continue
-
-            confirmation = getattr(
-                signal,
-                "confirmation_time",
-                None,
-            )
-
-            display_time = (
-                datetime.now(
-                    eastern
-                ).strftime("%H:%M:%S")
-            )
-
-            if confirmation is not None:
-                try:
-                    if hasattr(
-                        confirmation,
-                        "astimezone",
-                    ):
-                        display_time = (
-                            confirmation
-                            .astimezone(
-                                eastern
-                            )
-                            .strftime(
-                                "%H:%M:%S"
-                            )
-                        )
-                    else:
-                        parsed = (
-                            datetime.fromisoformat(
-                                str(
-                                    confirmation
-                                ).replace(
-                                    "Z",
-                                    "+00:00",
-                                )
-                            )
-                        )
-
-                        display_time = (
-                            parsed
-                            .astimezone(
-                                eastern
-                            )
-                            .strftime(
-                                "%H:%M:%S"
-                            )
-                        )
-                except Exception:
-                    pass
-
-            tp1 = getattr(
-                signal,
-                "take_profit_1",
-                "",
-            )
-
-            tp2 = getattr(
-                signal,
-                "take_profit_2",
-                "",
-            )
-
-            if tp1 != "" and tp2 != "":
-                exit_value = (
-                    f"{tp1} / {tp2}"
-                )
-            elif tp1 != "":
-                exit_value = tp1
-            else:
-                exit_value = tp2
-
-            previews.append({
-                "time": display_time,
-                "rank": "",
-                "strategy": "Quick Flip",
-                "symbol": symbol_upper,
-                "entry": getattr(
-                    signal,
-                    "entry_price",
-                    "",
-                ),
-                "exit": exit_value,
-                "quantity": "",
-                "allocation_weight": 0.0,
-                "recommended_allocation": 0.0,
-                "status": display_status,
             })
 
         self.trading_sheets.write_trade_previews_today(

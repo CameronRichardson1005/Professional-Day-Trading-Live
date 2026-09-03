@@ -221,6 +221,8 @@ def test_dashboard_builder_includes_unfunded_previews():
         "recommendedAllocation": 0.0,
     }
     bot.stocks = {"SOUN": stock}
+    # Legacy Quick Flip-shaped state may still be attached to a
+    # reconstructed object, but current dashboards must ignore it.
     bot.quick_flip_webull_previews = [{
         "status": "PREVIEW UNFUNDED",
         "symbol": "RIVN",
@@ -231,15 +233,10 @@ def test_dashboard_builder_includes_unfunded_previews():
         "allocationWeight": 0.0,
         "recommendedAllocation": 0.0,
     }]
-    bot.quick_flip_results = {}
-    bot.live_committed_policy_manipulation_funded = False
-    bot.live_committed_policy_quick_flip_funded = False
-
     bot.write_trade_previews_dashboard("2026-08-25")
 
     assert [row["symbol"] for row in captured] == [
         "SOUN",
-        "RIVN",
     ]
     assert all(
         row["status"] == "PREVIEW UNFUNDED"

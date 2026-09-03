@@ -55,21 +55,6 @@ def test_daily_sheet_layout_policy():
         manipulation["hidden_columns"]
     )
 
-    quick_flip = (
-        SheetsClient
-        ._trading_sheet_layout_policy(
-            "Quick Flip Signals"
-        )
-    )
-
-    assert quick_flip is not None
-    assert quick_flip["widths"][14] == 120
-    assert quick_flip["hidden_columns"] == [
-        (8, 14),
-        (15, 18),
-    ]
-
-
 def test_non_trading_sheet_has_no_layout_policy():
     assert (
         SheetsClient
@@ -80,18 +65,42 @@ def test_non_trading_sheet_has_no_layout_policy():
     )
 
 
+def test_quick_flip_tabs_have_no_active_layout_policy():
+    assert (
+        SheetsClient._trading_sheet_layout_policy(
+            "Quick Flip Signals"
+        )
+        is None
+    )
+    assert (
+        SheetsClient._trading_sheet_layout_policy(
+            "Quick Flip Previews"
+        )
+        is None
+    )
+
+
+def test_sheets_client_exposes_no_quick_flip_writer():
+    assert not hasattr(
+        SheetsClient,
+        "write_quick_flip_results",
+    )
+    assert not hasattr(
+        SheetsClient,
+        "write_quick_flip_previews",
+    )
+
+
 def test_trading_workbook_structure():
     visible = [
         "Trade Previews",
         "Scanner Dashboard",
         "Manipulation Signals",
-        "Quick Flip Signals",
         "Daily Trade P&L",
         "Daily P&L Summary",
     ]
 
     hidden = [
-        "Quick Flip Previews",
         (
             "Manipulation Selling Pressure "
             "Research"
@@ -102,7 +111,7 @@ def test_trading_workbook_structure():
     desired = visible + hidden
 
     # Deliberately start in the wrong order.
-    worksheets = [
+    active_worksheets = [
         FakeWorksheet(
             title,
             index,
@@ -112,6 +121,15 @@ def test_trading_workbook_structure():
             start=1,
         )
     ]
+    historical_quick_flip = [
+        FakeWorksheet("Quick Flip Signals", 901),
+        FakeWorksheet("Quick Flip Previews", 902),
+    ]
+    worksheets = active_worksheets + historical_quick_flip
+    original_quick_flip_positions = {
+        worksheet.id: worksheets.index(worksheet)
+        for worksheet in historical_quick_flip
+    }
 
     spreadsheet = FakeSpreadsheet(
         worksheets
@@ -132,6 +150,10 @@ def test_trading_workbook_structure():
     assert applied is True
     assert spreadsheet.reorder_calls == [
         desired
+        + [
+            "Quick Flip Signals",
+            "Quick Flip Previews",
+        ]
     ]
 
     requests = (
@@ -163,6 +185,21 @@ def test_trading_workbook_structure():
         assert hidden_by_id[
             by_title[title].id
         ] is True
+
+    request_text = str(spreadsheet.batch_calls)
+    assert "901" not in request_text
+    assert "902" not in request_text
+
+    final_by_id = {
+        worksheet.id: index
+        for index, worksheet in enumerate(
+            spreadsheet._worksheets
+        )
+    }
+    assert {
+        sheet_id: final_by_id[sheet_id]
+        for sheet_id in original_quick_flip_positions
+    } == original_quick_flip_positions
 
 
 def test_structure_is_noop_for_other_workbook():
@@ -437,7 +474,7 @@ def test_new_york_clock_time_formatter():
     )
 
 
-def test_final_scanner_and_quick_flip_widths():
+def test_final_scanner_width():
     scanner = (
         SheetsClient
         ._trading_sheet_layout_policy(
@@ -448,122 +485,6 @@ def test_final_scanner_and_quick_flip_widths():
     assert scanner is not None
     assert scanner["widths"][10] == 260
 
-    quick_flip = (
-        SheetsClient
-        ._trading_sheet_layout_policy(
-            "Quick Flip Signals"
-        )
-    )
-
-    assert quick_flip is not None
-    assert quick_flip["widths"][4] == 150
-    assert quick_flip["widths"][14] == 120
-
-
-def test_quick_flip_visible_price_formats():
-    columns = [
-        "Date",
-        "Symbol",
-        "Status",
-        "Signal",
-        "Pattern",
-        "Entry",
-        "TP1",
-        "TP2",
-        "Confirmation Time",
-    ]
-
-    values = [
-        columns,
-        [
-            "2026-08-17",
-            "RIVN",
-            "INVEST",
-            "INVEST",
-            "HAMMER",
-            "14.85",
-            "15.05",
-            "15.36",
-            "10:25 AM",
-        ],
-    ]
-
-    worksheet = FakeWorksheet(
-        "Quick Flip Signals",
-        301,
-    )
-
-    spreadsheet = FakeSpreadsheet(
-        [worksheet]
-    )
-
-    client = object.__new__(
-        SheetsClient
-    )
-
-    client.spreadsheet = spreadsheet
-    client._worksheet_values_cache = {
-        "Quick Flip Signals": values,
-    }
-
-    client.format_worksheet(
-        worksheet
-    )
-
-    requests = (
-        spreadsheet
-        .batch_calls[-1]["requests"]
-    )
-
-    formats = {}
-
-    for request in requests:
-        repeat = request.get(
-            "repeatCell",
-            {}
-        )
-
-        number_format = (
-            repeat.get(
-                "cell",
-                {}
-            )
-            .get(
-                "userEnteredFormat",
-                {}
-            )
-            .get(
-                "numberFormat"
-            )
-        )
-
-        if number_format is None:
-            continue
-
-        column_index = (
-            repeat["range"][
-                "startColumnIndex"
-            ]
-        )
-
-        formats[
-            column_index
-        ] = number_format
-
-    assert formats[5] == {
-        "type": "CURRENCY",
-        "pattern": "$#,##0.0000",
-    }
-
-    assert formats[6] == {
-        "type": "CURRENCY",
-        "pattern": "$#,##0.0000",
-    }
-
-    assert formats[7] == {
-        "type": "CURRENCY",
-        "pattern": "$#,##0.0000",
-    }
 
 
 def test_daily_pnl_summary_formats():

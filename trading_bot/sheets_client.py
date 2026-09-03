@@ -1064,7 +1064,6 @@ class SheetsClient:
         )
 
         # Numeric Manipulation targets receive currency formatting.
-        # Quick Flip's combined "TP1 / TP2" text remains unchanged.
         append_number_format(
             "Exit",
             "CURRENCY",
@@ -1189,7 +1188,7 @@ class SheetsClient:
     ) -> dict | None:
         """
         Return the daily-use presentation policy for the clean
-        Manipulation + Quick Flip workbook.
+        Manipulation workbook.
 
         Hidden columns retain their underlying values for audit and
         debugging; this policy changes presentation only.
@@ -1243,23 +1242,6 @@ class SheetsClient:
                     (7, 8),
                     (10, 14),
                     (15, 26),
-                ],
-            },
-            "Quick Flip Signals": {
-                "widths": {
-                    0: 105,
-                    1: 85,
-                    2: 120,
-                    3: 90,
-                    4: 150,
-                    5: 95,
-                    6: 95,
-                    7: 95,
-                    14: 120,
-                },
-                "hidden_columns": [
-                    (8, 14),
-                    (15, 18),
                 ],
             },
             "Daily Trade P&L": {
@@ -1861,13 +1843,11 @@ class SheetsClient:
             "Trade Previews",
             "Scanner Dashboard",
             "Manipulation Signals",
-            "Quick Flip Signals",
             "Daily Trade P&L",
             "Daily P&L Summary",
         ]
 
         hidden_order = [
-            "Quick Flip Previews",
             (
                 "Manipulation Selling Pressure "
                 "Research"
@@ -1901,17 +1881,21 @@ class SheetsClient:
         ):
             return False
 
-        extras = [
-            worksheet
-            for worksheet in worksheets
-            if worksheet.title
-            not in desired_order
-        ]
-
-        target = [
+        ordered_active = iter([
             by_title[title]
             for title in desired_order
-        ] + extras
+        ])
+
+        # Reorder only the active worksheet slots. Historical and
+        # otherwise unmanaged worksheets keep their exact positions.
+        target = [
+            (
+                next(ordered_active)
+                if worksheet.title in desired_order
+                else worksheet
+            )
+            for worksheet in worksheets
+        ]
 
         current_titles = [
             worksheet.title
@@ -3230,321 +3214,7 @@ class SheetsClient:
             f"reconciled in the {sheet_name} sheet."
         )
 
-    def write_quick_flip_results(
-            self,
-            date_str: str,
-            results: dict,
-            sheet_name: str = "Quick Flip Signals",
-    ) -> None:
-        """
-        Reconcile Quick Flip strategy results for one date.
 
-        Quick Flip is long-only and intentionally has no
-        automatic stop-loss field.
-        """
-        columns = [
-            "Date",
-            "Symbol",
-            "Status",
-            "Signal",
-            "Pattern",
-            "Entry",
-            "TP1",
-            "TP2",
-            "Opening Box High",
-            "Opening Box Low",
-            "Opening Box Size",
-            "ATR14",
-            "Liquidity Threshold",
-            "Reversal Time",
-            "Confirmation Time",
-            "Detail",
-            "Automatic Stop Loss",
-            "Broker Submitted",
-        ]
-
-        worksheet = self.get_or_create_worksheet(
-            title=sheet_name,
-            rows=250,
-            cols=len(columns),
-        )
-
-        rows = []
-
-        for symbol in sorted(results):
-            result = results[symbol]
-
-            if result is None:
-                rows.append([
-                    date_str,
-                    symbol,
-                    "NO RESULT",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "NO",
-                    "NO",
-                ])
-                continue
-
-            signal = getattr(
-                result,
-                "signal",
-                None,
-            )
-
-            rows.append([
-                date_str,
-                symbol,
-                getattr(
-                    result,
-                    "status",
-                    "",
-                ),
-                (
-                    ""
-                    if signal is None
-                    else signal.signal
-                ),
-                (
-                    ""
-                    if signal is None
-                    else signal.pattern
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.entry_price
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.take_profit_1
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.take_profit_2
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.opening_range_high
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.opening_range_low
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.opening_range_size
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.atr_14
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._optional_round(
-                        signal.liquidity_threshold
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else str(
-                        signal.reversal_time
-                        or ""
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else self._format_new_york_clock_time(
-                        signal.confirmation_time
-                    )
-                ),
-                (
-                    ""
-                    if signal is None
-                    else signal.detail
-                ),
-                "NO",
-                "NO",
-            ])
-
-        self._replace_date_rows(
-            worksheet=worksheet,
-            columns=columns,
-            date_str=date_str,
-            replacement_rows=rows,
-            last_column="R",
-            sheet_name=sheet_name,
-        )
-
-        print(
-            f"{len(rows)} Quick Flip result row(s) "
-            f"reconciled in the {sheet_name} sheet."
-        )
-
-    def write_quick_flip_previews(
-            self,
-            date_str: str,
-            previews: list[dict],
-            sheet_name: str = "Quick Flip Previews",
-    ) -> None:
-        """
-        Store Quick Flip Webull previews.
-
-        These rows are preview-only. No automatic stop is
-        represented and no broker submission is implied.
-        """
-        columns = [
-            "Date",
-            "Symbol",
-            "Status",
-            "Quantity",
-            "Entry",
-            "TP1",
-            "TP2",
-            "Estimated Position Value",
-            "Maximum Position Value",
-            "Sizing Constraint",
-            "Safety Allowed",
-            "Safety Reason",
-            "Manual Approval Required",
-            "Manual Approval Granted",
-            "Automatic Stop Loss",
-            "Estimated Cost",
-            "Estimated Fee",
-            "Submitted",
-        ]
-
-        worksheet = self.get_or_create_worksheet(
-            title=sheet_name,
-            rows=250,
-            cols=len(columns),
-        )
-
-        rows = []
-
-        for preview in previews:
-            rows.append([
-                date_str,
-                preview.get(
-                    "symbol",
-                    "",
-                ),
-                preview.get(
-                    "status",
-                    "",
-                ),
-                preview.get(
-                    "quantity",
-                    "",
-                ),
-                preview.get(
-                    "limitBuy",
-                    "",
-                ),
-                preview.get(
-                    "takeProfit1",
-                    "",
-                ),
-                preview.get(
-                    "takeProfit2",
-                    "",
-                ),
-                preview.get(
-                    "estimatedPositionValue",
-                    "",
-                ),
-                preview.get(
-                    "maxPositionValue",
-                    "",
-                ),
-                preview.get(
-                    "sizingConstraint",
-                    "",
-                ),
-                (
-                    "YES"
-                    if preview.get(
-                        "safetyAllowed"
-                    )
-                    else "NO"
-                ),
-                preview.get(
-                    "safetyReason",
-                    "",
-                ),
-                (
-                    "YES"
-                    if preview.get(
-                        "manualApprovalRequired"
-                    )
-                    else "NO"
-                ),
-                (
-                    "YES"
-                    if preview.get(
-                        "manualApprovalGranted"
-                    )
-                    else "NO"
-                ),
-                "NO",
-                preview.get(
-                    "estimatedCost",
-                    "",
-                ),
-                preview.get(
-                    "estimatedTransactionFee",
-                    "",
-                ),
-                "NO",
-            ])
-
-        self._replace_date_rows(
-            worksheet=worksheet,
-            columns=columns,
-            date_str=date_str,
-            replacement_rows=rows,
-            last_column="R",
-            sheet_name=sheet_name,
-        )
-
-        print(
-            f"{len(rows)} Quick Flip preview row(s) "
-            f"reconciled in the {sheet_name} sheet."
-        )
 
     def _migrate_legacy_webull_trade_pnl(
             self,
