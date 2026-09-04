@@ -1,3 +1,4 @@
+import importlib.util
 import sys
 
 import main as main_module
@@ -211,3 +212,19 @@ def test_legacy_quick_flip_columns_remain_readable(tmp_path):
     rows = load_master_rows(path)
 
     assert rows[0]["quick_flip_signal"] == "INVEST"
+
+
+def test_quick_flip_runtime_modules_are_not_importable():
+    retired = (
+        "quick_flip_strategy",
+        "quick_flip_monitor",
+        "quick_flip_webull_preview",
+        "quick_flip_webull_preview_service",
+    )
+
+    assert all(
+        importlib.util.find_spec(
+            f"trading_bot.{module}"
+        ) is None
+        for module in retired
+    )

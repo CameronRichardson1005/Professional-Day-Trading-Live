@@ -4,9 +4,6 @@ from trading_bot.capital_allocator import (
     build_preview_exposure_ceiling,
 )
 from trading_bot.models import Stock
-from trading_bot.quick_flip_webull_preview_service import (
-    QuickFlipWebullPreviewService,
-)
 from trading_bot.webull_preview_service import (
     WebullPreviewService,
 )
@@ -142,14 +139,4 @@ def test_prior_day_preview_reservations_reduce_capacity():
         )
     )
 
-    quick_flip_remaining = (
-        QuickFlipWebullPreviewService
-        ._remaining_allowance(
-            state,
-            preview_exposure_ceiling=5000.0,
-            reserved_before_batch=700.0,
-        )
-    )
-
     assert manipulation_remaining == 3800.0
-    assert quick_flip_remaining == 3800.0
