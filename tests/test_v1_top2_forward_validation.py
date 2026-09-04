@@ -57,10 +57,7 @@ def observation(
         minute_bars=390,
         missing_minutes=0,
         missing_opening_minutes=0,
-        missing_quick_flip_minutes=0,
-        missing_post_1100_minutes=0,
-
-        quick_flip_signal_clean=True,
+        missing_post_opening_minutes=0,
         post_opening_outcome_clean=clean,
 
         manipulation_signal=signal,
@@ -70,21 +67,6 @@ def observation(
         manipulation_filled=filled,
         manipulation_outcome=outcome,
         manipulation_return_pct=return_pct,
-
-        quick_flip_status="NO_LIQUIDITY",
-        quick_flip_signal="NO INVEST",
-        quick_flip_pattern=None,
-        quick_flip_entry=None,
-        quick_flip_tp1=None,
-        quick_flip_tp2=None,
-        quick_flip_filled=None,
-        quick_flip_fill_time=None,
-        quick_flip_tp1_hit=None,
-        quick_flip_tp2_hit=None,
-        quick_flip_mfe_pct=None,
-        quick_flip_mae_pct=None,
-        quick_flip_endpoint_price=None,
-        quick_flip_endpoint_return_pct=None,
     )
 
 

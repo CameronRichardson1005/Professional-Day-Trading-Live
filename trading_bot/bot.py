@@ -2517,15 +2517,6 @@ class TradingBot:
         )
 
 
-    @staticmethod
-
-    @staticmethod
-
-
-
-
-
-
     def _dashboard_webull_approvals(
             self,
     ) -> list[dict[str, object]]:
@@ -3176,10 +3167,6 @@ class TradingBot:
                 "Production Top-3 processing "
                 "is unchanged."
             )
-
-    @staticmethod
-
-
 
     def calculate_strategy(
             self,
