@@ -112,7 +112,7 @@ class SessionMinuteQuality:
         )
 
     @property
-    def missing_quick_flip_minutes(
+    def missing_post_opening_minutes(
         self,
     ) -> int:
         return sum(
@@ -121,23 +121,6 @@ class SessionMinuteQuality:
             in self.missing_regular_minutes
             if (
                 585
-                <= self._minute_of_day(
-                    timestamp
-                )
-                < 660
-            )
-        )
-
-    @property
-    def missing_post_1100_minutes(
-        self,
-    ) -> int:
-        return sum(
-            1
-            for timestamp
-            in self.missing_regular_minutes
-            if (
-                660
                 <= self._minute_of_day(
                     timestamp
                 )
@@ -170,23 +153,6 @@ class SessionMinuteQuality:
         )
 
     @property
-    def quick_flip_signal_clean(
-        self,
-    ) -> bool:
-        """
-        Quick Flip's reversal monitor uses 09:45-11:00 minute
-        history, so that window must contain every minute for
-        the strict signal sample.
-
-        Its opening 15-minute candle is native Webull data and
-        is therefore intentionally excluded from this test.
-        """
-        return (
-            self.missing_quick_flip_minutes
-            == 0
-        )
-
-    @property
     def post_opening_outcome_clean(
         self,
     ) -> bool:
@@ -195,10 +161,7 @@ class SessionMinuteQuality:
         at or after 09:45 ET.
         """
         return (
-            self.missing_quick_flip_minutes
-            == 0
-            and
-            self.missing_post_1100_minutes
+            self.missing_post_opening_minutes
             == 0
         )
 

@@ -81,16 +81,16 @@ def test_complete_session_is_clean():
 
     assert quality.missing_total == 0
     assert (
-        quality.quick_flip_signal_clean
-        is True
-    )
-    assert (
         quality.post_opening_outcome_clean
         is True
     )
+    assert not hasattr(
+        quality,
+        "quick_flip_signal_clean",
+    )
 
 
-def test_opening_gap_does_not_dirty_quick_flip_monitor():
+def test_opening_gap_does_not_dirty_post_opening_outcome():
     bars = remove_timestamp(
         complete_session(),
         datetime(
@@ -118,22 +118,12 @@ def test_opening_gap_does_not_dirty_quick_flip_monitor():
     )
 
     assert (
-        quality.missing_quick_flip_minutes
-        == 0
-    )
-
-    assert (
-        quality.quick_flip_signal_clean
-        is True
-    )
-
-    assert (
         quality.post_opening_outcome_clean
         is True
     )
 
 
-def test_quick_flip_window_gap_marks_signal_partial():
+def test_post_opening_gap_marks_outcome_partial():
     bars = remove_timestamp(
         complete_session(),
         datetime(
@@ -156,13 +146,8 @@ def test_quick_flip_window_gap_marks_signal_partial():
     )
 
     assert (
-        quality.missing_quick_flip_minutes
+        quality.missing_post_opening_minutes
         == 1
-    )
-
-    assert (
-        quality.quick_flip_signal_clean
-        is False
     )
 
     assert (
@@ -171,7 +156,7 @@ def test_quick_flip_window_gap_marks_signal_partial():
     )
 
 
-def test_afternoon_gap_keeps_signal_clean_but_outcome_partial():
+def test_afternoon_gap_marks_outcome_partial():
     bars = remove_timestamp(
         complete_session(),
         datetime(
@@ -194,13 +179,8 @@ def test_afternoon_gap_keeps_signal_clean_but_outcome_partial():
     )
 
     assert (
-        quality.missing_post_1100_minutes
+        quality.missing_post_opening_minutes
         == 1
-    )
-
-    assert (
-        quality.quick_flip_signal_clean
-        is True
     )
 
     assert (

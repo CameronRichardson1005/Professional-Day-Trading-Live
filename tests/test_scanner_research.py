@@ -3,19 +3,27 @@ import math
 import pytest
 
 from trading_bot.models import Stock
-from trading_bot.quick_flip_strategy import (
-    QuickFlipSignal,
-)
 from trading_bot.scanner import StockStats
+import trading_bot.scanner_research as research_module
 from trading_bot.scanner_research import (
     build_factor_scores,
     build_v4_factor_scores,
     log_dollar_volume_score,
     log_volume_score,
     manipulation_opportunity,
-    quick_flip_opportunity,
     rank_webull_v4_model,
 )
+
+
+def test_quick_flip_research_interface_is_removed():
+    assert not hasattr(
+        research_module,
+        "QuickFlipOpportunity",
+    )
+    assert not hasattr(
+        research_module,
+        "quick_flip_opportunity",
+    )
 
 
 def stats(
@@ -211,80 +219,8 @@ def test_manipulation_opportunity_rejects_invalid_risk():
     )
 
 
-def test_quick_flip_opportunity_uses_targets_and_atr():
-    signal = QuickFlipSignal(
-        symbol="TEST",
-        signal="INVEST",
-        pattern="HAMMER",
-        status="CONFIRMED",
-        detail="test",
-        entry_price=9.50,
-        take_profit_1=10.00,
-        take_profit_2=11.00,
-        opening_range_high=11.00,
-        opening_range_low=10.00,
-        opening_range_size=1.00,
-        atr_14=2.00,
-        liquidity_threshold=0.50,
-    )
-
-    opportunity = (
-        quick_flip_opportunity(
-            signal
-        )
-    )
-
-    assert opportunity is not None
-
-    assert (
-        opportunity.tp1_reward
-        == pytest.approx(0.50)
-    )
-
-    assert (
-        opportunity.tp2_reward
-        == pytest.approx(1.50)
-    )
-
-    assert (
-        opportunity.tp1_reward_atr
-        == pytest.approx(0.25)
-    )
-
-    assert (
-        opportunity.tp2_reward_atr
-        == pytest.approx(0.75)
-    )
 
 
-def test_quick_flip_does_not_require_fake_stop_loss():
-    signal = QuickFlipSignal(
-        symbol="TEST",
-        signal="INVEST",
-        pattern="HAMMER",
-        status="CONFIRMED",
-        detail="test",
-        entry_price=5.00,
-        take_profit_1=5.25,
-        take_profit_2=5.75,
-        opening_range_high=5.75,
-        opening_range_low=5.25,
-        opening_range_size=0.50,
-        atr_14=1.00,
-        liquidity_threshold=0.25,
-    )
-
-    opportunity = (
-        quick_flip_opportunity(
-            signal
-        )
-    )
-
-    assert opportunity is not None
-    assert not hasattr(
-        opportunity,
-        "reward_risk",
-    )
 
 
 

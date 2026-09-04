@@ -273,21 +273,9 @@ def test_master_row_joins_scanner_and_realized_data():
         row["manipulation_signal"]
         == "INVEST"
     )
-
-    assert (
-        row["quick_flip_signal"]
-        == "NO INVEST"
-    )
-
-
-    assert (
-        row["quick_flip_reversal_time"]
-        == ""
-    )
-
-    assert (
-        row["quick_flip_confirmation_time"]
-        == ""
+    assert not any(
+        key.startswith("quick_flip")
+        for key in row
     )
 
     assert (

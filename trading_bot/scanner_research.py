@@ -7,7 +7,6 @@ from statistics import mean, pstdev
 from typing import Iterable
 
 from .models import Stock
-from .quick_flip_strategy import QuickFlipSignal
 from .scanner import (
     DOLLAR_VOLUME_SCALE,
     ScannerRules,
@@ -33,16 +32,6 @@ class ManipulationOpportunity:
     reward_risk: float
     reward_pct: float
     reward_atr: float | None
-
-
-@dataclass(frozen=True)
-class QuickFlipOpportunity:
-    tp1_reward: float
-    tp2_reward: float
-    tp1_reward_pct: float
-    tp2_reward_pct: float
-    tp1_reward_atr: float
-    tp2_reward_atr: float
 
 
 def log_volume_score(stats: StockStats) -> float:
@@ -214,68 +203,6 @@ def manipulation_opportunity(
             reward / entry
         ) * 100.0,
         reward_atr=reward_atr,
-    )
-
-
-def quick_flip_opportunity(
-        signal: QuickFlipSignal,
-) -> QuickFlipOpportunity | None:
-    """
-    Prospective Quick Flip reward geometry.
-
-    Quick Flip intentionally has no automatic stop, so this
-    function does NOT manufacture a reward/risk ratio.
-    """
-    if (
-        signal.entry_price is None
-        or signal.take_profit_1 is None
-        or signal.take_profit_2 is None
-        or signal.atr_14 <= 0
-    ):
-        return None
-
-    entry = float(
-        signal.entry_price
-    )
-
-    if entry <= 0:
-        return None
-
-    tp1_reward = (
-        float(signal.take_profit_1)
-        - entry
-    )
-
-    tp2_reward = (
-        float(signal.take_profit_2)
-        - entry
-    )
-
-    if (
-        tp1_reward < 0
-        or tp2_reward < 0
-    ):
-        return None
-
-    atr = float(
-        signal.atr_14
-    )
-
-    return QuickFlipOpportunity(
-        tp1_reward=tp1_reward,
-        tp2_reward=tp2_reward,
-        tp1_reward_pct=(
-            tp1_reward / entry
-        ) * 100.0,
-        tp2_reward_pct=(
-            tp2_reward / entry
-        ) * 100.0,
-        tp1_reward_atr=(
-            tp1_reward / atr
-        ),
-        tp2_reward_atr=(
-            tp2_reward / atr
-        ),
     )
 
 

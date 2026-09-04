@@ -3,7 +3,13 @@ import sys
 import main as main_module
 import trading_bot.bot as bot_module
 import trading_bot.config as config
+import trading_bot.scanner_master_dataset as master_module
+import trading_bot.scanner_outcome_research as outcome_module
+import trading_bot.scanner_realized_performance as realized_module
 from trading_bot.bot import TradingBot
+from trading_bot.scanner_performance_summary import (
+    load_master_rows,
+)
 
 
 def test_quick_flip_runtime_configuration_is_removed():
@@ -159,3 +165,49 @@ def test_backfill_cli_reports_only_manipulation(
     output = capsys.readouterr().out.lower()
     assert "manipulation invest: open" in output
     assert "quick flip" not in output
+
+
+def test_new_master_schema_is_manipulation_only():
+    columns = getattr(
+        master_module,
+        "MASTER_COLUMNS",
+        master_module.MASTER_FIELDNAMES,
+    )
+    lowered = {
+        name.lower()
+        for name in columns
+    }
+
+    assert not any(
+        name.startswith("quick_flip")
+        for name in lowered
+    )
+    assert "manipulation_signal" in lowered
+    assert "manipulation_return_pct" in lowered
+
+
+def test_active_research_exposes_no_quick_flip_evaluator():
+    assert not hasattr(
+        realized_module,
+        "filter_quick_flip_monitor_minutes",
+    )
+    assert not hasattr(
+        outcome_module,
+        "evaluate_quick_flip_realized_outcome",
+    )
+
+
+def test_legacy_quick_flip_columns_remain_readable(tmp_path):
+    path = tmp_path / "legacy.csv"
+    path.write_text(
+        (
+            "date,symbol,manipulation_signal,"
+            "quick_flip_signal\n"
+            "2026-08-14,SOXL,NO INVEST,INVEST\n"
+        ),
+        encoding="utf-8",
+    )
+
+    rows = load_master_rows(path)
+
+    assert rows[0]["quick_flip_signal"] == "INVEST"

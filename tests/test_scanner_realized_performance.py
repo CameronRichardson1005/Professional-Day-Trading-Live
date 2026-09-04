@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 from trading_bot.scanner_realized_performance import (
     aggregate_minute_bars_to_5m_dicts,
     evaluate_realized_strategy_observation,
-    filter_quick_flip_monitor_minutes,
 )
 
 
@@ -152,46 +151,6 @@ def opening_bar():
     }
 
 
-def test_filter_quick_flip_minutes_is_0945_to_1100():
-    bars = complete_day()
-
-    selected = (
-        filter_quick_flip_monitor_minutes(
-            bars
-        )
-    )
-
-    assert len(selected) == 75
-
-    first = datetime.fromisoformat(
-        selected[0]["t"].replace(
-            "Z",
-            "+00:00",
-        )
-    ).astimezone(EASTERN)
-
-    last = datetime.fromisoformat(
-        selected[-1]["t"].replace(
-            "Z",
-            "+00:00",
-        )
-    ).astimezone(EASTERN)
-
-    assert (
-        first.hour,
-        first.minute,
-    ) == (
-        9,
-        45,
-    )
-
-    assert (
-        last.hour,
-        last.minute,
-    ) == (
-        10,
-        59,
-    )
 
 
 def test_five_minute_aggregation_requires_complete_bucket():
@@ -221,10 +180,9 @@ def test_five_minute_aggregation_requires_complete_bucket():
     assert len(aggregated) == 77
 
 
-def test_realized_observation_uses_existing_strategies():
+def test_realized_observation_uses_manipulation_strategy():
     bars = complete_day()
 
-    # Previous red candle.
     set_bucket(
         bars,
         hour=9,
@@ -233,28 +191,6 @@ def test_realized_observation_uses_existing_strategies():
         high=9.90,
         low=9.30,
         close=9.40,
-    )
-
-    # Bullish engulfing below the opening box.
-    set_bucket(
-        bars,
-        hour=9,
-        minute=50,
-        open_price=9.35,
-        high=9.95,
-        low=9.20,
-        close=9.90,
-    )
-
-    # Following candle confirms by breaking 9.95.
-    set_bucket(
-        bars,
-        hour=9,
-        minute=55,
-        open_price=9.90,
-        high=9.98,
-        low=9.85,
-        close=9.96,
     )
 
     observation = (
@@ -271,90 +207,12 @@ def test_realized_observation_uses_existing_strategies():
         )
     )
 
-    assert (
-        observation.manipulation_signal
-        == "INVEST"
-    )
-
-    # The early selloff fills Manipulation and
-    # conservatively touches its trading stop.
-    assert (
-        observation.manipulation_outcome
-        == "STOP"
-    )
-
-    assert (
-        observation.quick_flip_signal
-        == "INVEST"
-    )
-
-    assert (
-        observation.quick_flip_pattern
-        == "BULLISH_ENGULFING"
-    )
-
-    assert (
-        observation.quick_flip_entry
-        == 9.95
-    )
-
-
-    assert (
-        observation.quick_flip_reversal_time
-        is not None
-    )
-
-    reversal_time = (
-        observation
-        .quick_flip_reversal_time
-        .astimezone(EASTERN)
-    )
-
-    assert (
-        reversal_time.hour,
-        reversal_time.minute,
-    ) == (
-        9,
-        50,
-    )
-
-    assert (
-        observation.quick_flip_confirmation_time
-        is not None
-    )
-
-    confirmation_time = (
-        observation
-        .quick_flip_confirmation_time
-        .astimezone(EASTERN)
-    )
-
-    assert (
-        confirmation_time.hour,
-        confirmation_time.minute,
-    ) == (
-        9,
-        55,
-    )
-
-    assert (
-        observation.quick_flip_filled
-        is True
-    )
-
-    assert (
-        observation.quick_flip_tp1_hit
-        is True
-    )
-
-    assert (
-        observation.quick_flip_tp2_hit
-        is False
-    )
-
-    assert (
-        observation.missing_minutes
-        == 0
+    assert observation.manipulation_signal == "INVEST"
+    assert observation.manipulation_outcome == "STOP"
+    assert observation.missing_minutes == 0
+    assert not any(
+        name.startswith("quick_flip")
+        for name in observation.__dataclass_fields__
     )
 
 
@@ -388,16 +246,7 @@ def test_realized_observation_preserves_quality_flags():
     )
 
     assert (
-        observation.missing_quick_flip_minutes
-        == 0
-    )
-
-    assert (
-        observation.quick_flip_signal_clean
-        is True
-    )
-
-    assert (
         observation.post_opening_outcome_clean
         is False
     )
+    assert observation.missing_post_opening_minutes == 1

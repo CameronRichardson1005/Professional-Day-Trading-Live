@@ -662,12 +662,12 @@ class TradingBot:
             end_date_str: str,
     ) -> dict:
         """
-        Build a repeatable realized-strategy research dataset
+        Build a repeatable Manipulation research dataset
         across the full production symbol universe.
 
         Research only:
         - permanent production symbols are included for
-          realized strategy outcomes;
+          realized Manipulation outcomes;
         - scanner ranking remains controlled by the existing
           candidate-only Webull scanner research;
         - existing valid Webull minute-cache sessions are reused;
@@ -735,7 +735,7 @@ class TradingBot:
 
         print()
         print(
-            "FULL REALIZED RESEARCH UNIVERSE"
+            "MANIPULATION REALIZED RESEARCH UNIVERSE"
         )
         print(
             "--------------------------------"
@@ -871,7 +871,7 @@ class TradingBot:
         )
 
         print(
-            "Building realized strategy master..."
+            "Building Manipulation realized research master..."
         )
 
         rows = build_master_rows(
@@ -916,7 +916,7 @@ class TradingBot:
 
         print()
         print(
-            "REALIZED RESEARCH SUMMARY"
+            "MANIPULATION REALIZED RESEARCH SUMMARY"
         )
         print(
             "-------------------------"

@@ -41,7 +41,7 @@ class ScannerResearchPoint:
     score: float
 
 
-MASTER_FIELDNAMES = [
+MASTER_COLUMNS = [
     "date",
     "symbol",
     "evaluation_status",
@@ -72,10 +72,7 @@ MASTER_FIELDNAMES = [
     "minute_bars",
     "missing_minutes",
     "missing_opening_minutes",
-    "missing_quick_flip_minutes",
-    "missing_post_1100_minutes",
-
-    "quick_flip_signal_clean",
+    "missing_post_opening_minutes",
     "post_opening_outcome_clean",
 
     "manipulation_signal",
@@ -85,24 +82,10 @@ MASTER_FIELDNAMES = [
     "manipulation_filled",
     "manipulation_outcome",
     "manipulation_return_pct",
-
-    "quick_flip_status",
-    "quick_flip_signal",
-    "quick_flip_pattern",
-    "quick_flip_entry",
-    "quick_flip_tp1",
-    "quick_flip_tp2",
-    "quick_flip_reversal_time",
-    "quick_flip_confirmation_time",
-    "quick_flip_filled",
-    "quick_flip_fill_time",
-    "quick_flip_tp1_hit",
-    "quick_flip_tp2_hit",
-    "quick_flip_mfe_pct",
-    "quick_flip_mae_pct",
-    "quick_flip_endpoint_price",
-    "quick_flip_endpoint_return_pct",
 ]
+
+# Backward-compatible name for callers that only need the current schema.
+MASTER_FIELDNAMES = MASTER_COLUMNS
 
 
 def _yes_no(
@@ -580,20 +563,9 @@ def build_master_rows(
                     observation
                     .missing_opening_minutes
                 ),
-                "missing_quick_flip_minutes": (
+                "missing_post_opening_minutes": (
                     observation
-                    .missing_quick_flip_minutes
-                ),
-                "missing_post_1100_minutes": (
-                    observation
-                    .missing_post_1100_minutes
-                ),
-
-                "quick_flip_signal_clean": (
-                    _yes_no(
-                        observation
-                        .quick_flip_signal_clean
-                    )
+                    .missing_post_opening_minutes
                 ),
                 "post_opening_outcome_clean": (
                     _yes_no(
@@ -646,121 +618,6 @@ def build_master_rows(
                     .manipulation_return_pct
                     if observation
                     .manipulation_return_pct
-                    is not None
-                    else ""
-                ),
-
-                "quick_flip_status": (
-                    observation
-                    .quick_flip_status
-                ),
-                "quick_flip_signal": (
-                    observation
-                    .quick_flip_signal
-                ),
-                "quick_flip_pattern": (
-                    observation
-                    .quick_flip_pattern
-                    or ""
-                ),
-                "quick_flip_entry": (
-                    observation
-                    .quick_flip_entry
-                    if observation
-                    .quick_flip_entry
-                    is not None
-                    else ""
-                ),
-                "quick_flip_tp1": (
-                    observation
-                    .quick_flip_tp1
-                    if observation
-                    .quick_flip_tp1
-                    is not None
-                    else ""
-                ),
-                "quick_flip_tp2": (
-                    observation
-                    .quick_flip_tp2
-                    if observation
-                    .quick_flip_tp2
-                    is not None
-                    else ""
-                ),
-                "quick_flip_reversal_time": (
-                    observation
-                    .quick_flip_reversal_time
-                    .isoformat()
-                    if observation
-                    .quick_flip_reversal_time
-                    is not None
-                    else ""
-                ),
-                "quick_flip_confirmation_time": (
-                    observation
-                    .quick_flip_confirmation_time
-                    .isoformat()
-                    if observation
-                    .quick_flip_confirmation_time
-                    is not None
-                    else ""
-                ),
-                "quick_flip_filled": (
-                    _yes_no(
-                        observation
-                        .quick_flip_filled
-                    )
-                ),
-                "quick_flip_fill_time": (
-                    observation
-                    .quick_flip_fill_time
-                    .isoformat()
-                    if observation
-                    .quick_flip_fill_time
-                    is not None
-                    else ""
-                ),
-                "quick_flip_tp1_hit": (
-                    _yes_no(
-                        observation
-                        .quick_flip_tp1_hit
-                    )
-                ),
-                "quick_flip_tp2_hit": (
-                    _yes_no(
-                        observation
-                        .quick_flip_tp2_hit
-                    )
-                ),
-                "quick_flip_mfe_pct": (
-                    observation
-                    .quick_flip_mfe_pct
-                    if observation
-                    .quick_flip_mfe_pct
-                    is not None
-                    else ""
-                ),
-                "quick_flip_mae_pct": (
-                    observation
-                    .quick_flip_mae_pct
-                    if observation
-                    .quick_flip_mae_pct
-                    is not None
-                    else ""
-                ),
-                "quick_flip_endpoint_price": (
-                    observation
-                    .quick_flip_endpoint_price
-                    if observation
-                    .quick_flip_endpoint_price
-                    is not None
-                    else ""
-                ),
-                "quick_flip_endpoint_return_pct": (
-                    observation
-                    .quick_flip_endpoint_return_pct
-                    if observation
-                    .quick_flip_endpoint_return_pct
                     is not None
                     else ""
                 ),
