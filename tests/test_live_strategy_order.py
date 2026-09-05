@@ -84,6 +84,11 @@ def test_live_production_stops_after_manipulation_without_quick_flip_routing(
             "risk-shadow"
         )
     )
+    bot._run_signal_quality_shadow_safely = (
+        lambda **kwargs: events.append(
+            "signal-quality-shadow"
+        )
+    )
 
     monkeypatch.setattr(
         bot_module,
@@ -101,4 +106,5 @@ def test_live_production_stops_after_manipulation_without_quick_flip_routing(
         "strategy",
         "dashboard",
         "risk-shadow",
+        "signal-quality-shadow",
     ]

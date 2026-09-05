@@ -2451,6 +2451,73 @@ class TradingBot:
             date_str=date_str,
         )
 
+        self._run_signal_quality_shadow_safely(
+            date_str=date_str,
+        )
+
+
+    def _run_signal_quality_shadow_safely(
+            self,
+            date_str: str,
+    ) -> None:
+        """Run Signal Quality last without affecting production."""
+        try:
+            path, payload = self.write_signal_quality_live_shadow(
+                date_str
+            )
+            print(
+                "Signal Quality shadow: "
+                f"{payload['status']}"
+            )
+            print(f"Signal Quality shadow file: {path}")
+            print("Production behavior changed: NO")
+        except Exception as error:
+            print(
+                "WARNING: Signal Quality shadow failed. "
+                "Production behavior remains unchanged."
+            )
+            print(f"Signal Quality error: {error}")
+
+
+    def write_signal_quality_live_shadow(
+            self,
+            date_str: str,
+    ):
+        """Persist a read-only score for existing INVEST signals."""
+        from .signal_quality_live_shadow import (
+            write_live_signal_quality_snapshot,
+        )
+
+        return write_live_signal_quality_snapshot(
+            trading_date=date_str,
+            stocks=getattr(self, "stocks", {}),
+            scanner_statistics=getattr(
+                self, "scanner_statistics", []
+            ),
+            scanner=self.scanner,
+            market_data=self._get_webull_strategy_market_data(),
+        )
+
+
+    def run_signal_quality_backfill(
+            self,
+            start_date_str: str,
+            end_date_str: str,
+    ) -> dict:
+        """Run the isolated local Signal Quality research job."""
+        from dataclasses import asdict
+
+        from .signal_quality_backfill import (
+            run_signal_quality_backfill,
+        )
+
+        result = run_signal_quality_backfill(
+            start_date=start_date_str,
+            end_date=end_date_str,
+            market_data=self._get_webull_strategy_market_data(),
+        )
+        return asdict(result)
+
 
     def _run_risk_adjusted_live_shadow_safely(
             self,

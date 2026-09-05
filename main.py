@@ -12,6 +12,7 @@ AVAILABLE_MODES = (
     "market-day",
     "backfill",
     "scanner-realized-research",
+    "signal-quality-backfill",
     "test",
     "smoke",
     "preflight",
@@ -111,6 +112,45 @@ def main() -> int:
                 sys.argv[2],
                 sys.argv[3],
             )
+
+        elif mode == "signal-quality-backfill":
+            if len(sys.argv) != 4:
+                print(
+                    "Usage: python main.py signal-quality-backfill "
+                    "START_DATE END_DATE"
+                )
+                return 2
+
+            try:
+                start_date = date.fromisoformat(sys.argv[2])
+                end_date = date.fromisoformat(sys.argv[3])
+            except ValueError:
+                print("Signal Quality dates must use YYYY-MM-DD.")
+                return 2
+
+            if start_date > end_date:
+                print(
+                    "Signal Quality start date must not be after "
+                    "the end date."
+                )
+                return 2
+
+            result = bot.run_signal_quality_backfill(
+                sys.argv[2],
+                sys.argv[3],
+            )
+            print()
+            print("SIGNAL QUALITY BACKFILL COMPLETE")
+            print("--------------------------------")
+            print("SHADOW RESEARCH ONLY")
+            print("NO PRODUCTION TRADING BEHAVIOR CHANGED")
+            print(f"Dataset rows: {result['dataset_rows']}")
+            print(f"Scored rows: {result['scored_rows']}")
+            print(f"Unscored rows: {result['unscored_rows']}")
+            print(f"Dataset: {result['dataset_path']}")
+            print(f"Walk-forward: {result['walk_forward_path']}")
+            print(f"Summary: {result['summary_path']}")
+            print(f"Model: {result['model_path']}")
 
         elif mode == "test":
             bot.run()
