@@ -594,7 +594,7 @@ def predict_signal_quality(
         model.label_upper_bound,
         max(model.label_lower_bound, raw),
     )
-    score = _quality_score(model.calibration_predictions, raw)
+    score = _quality_score(model.calibration_predictions, expected)
     return SignalQualityPrediction(
         raw_unclipped_return_pct=raw,
         expected_return_pct=expected,

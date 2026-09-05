@@ -213,6 +213,23 @@ def test_prediction_clips_at_model_label_bounds() -> None:
     assert prediction.clipped is True
 
 
+def test_quality_score_uses_clipped_expected_return() -> None:
+    model = fit_signal_quality_model(linear_examples())
+    extreme = replace(
+        model,
+        intercept=100.0,
+        coefficients=(0.0,) * len(MODEL_FEATURE_NAMES),
+        label_lower_bound=-0.5,
+        label_upper_bound=0.5,
+        calibration_predictions=(0.0, 1.0, 2.0, 3.0, 4.0),
+    )
+
+    prediction = predict_signal_quality(extreme, feature(0.0))
+
+    assert prediction.expected_return_pct == 0.5
+    assert prediction.quality_score == pytest.approx(25.0)
+
+
 @pytest.mark.parametrize(
     ("raw_value", "expected_score", "expected_band"),
     [
